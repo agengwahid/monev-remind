@@ -1,0 +1,36 @@
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+
+  # Teruskan header Authorization ke PHP (wajib untuk Apache CGI / PHP-FPM / cPanel)
+  RewriteCond %{HTTP:Authorization} .
+  RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+  # Proxy endpoint /monev-api/* ke monev-proxy.php
+  RewriteRule ^monev-api/(.*)$ monev-proxy.php?path=$1 [QSA,L]
+
+  # Jangan rewrite file atau folder fisik yang sudah ada
+  RewriteCond %{REQUEST_FILENAME} -f [OR]
+  RewriteCond %{REQUEST_FILENAME} -d
+  RewriteRule ^ - [L]
+
+  # Fallback SPA ke index.html
+  RewriteRule ^ index.html [L]
+</IfModule>
+
+# Lindungi script cron agar tidak dapat diakses langsung via HTTP browser
+<Files "cron-monev.php">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</Files>
+
+# Pastikan Service Worker dan Manifest PWA selalu mengambil versi terbaru
+<FilesMatch "^(sw\.js|registerSW\.js|manifest\.webmanifest)$">
+  <IfModule mod_headers.c>
+    Header set Cache-Control "public, max-age=0, must-revalidate"
+  </IfModule>
+</FilesMatch>

@@ -12,6 +12,7 @@ import {
 } from '@/services/monevPortalService'
 import type {
   AlarmRule,
+  CloudAutofillState,
   InternProfile,
   ScheduleConfig,
   TimezoneLabel
@@ -21,6 +22,7 @@ interface Props {
   schedule: ScheduleConfig
   alarms: ReadonlyArray<AlarmRule>
   profile: InternProfile
+  cloudState?: CloudAutofillState
   isHolidayToday: boolean
   nationalHolidayName: string | null
 }
@@ -33,6 +35,7 @@ interface Emits {
   toggleHolidayToday: []
   testAlarm: []
   updateProfile: [patch: Partial<InternProfile>]
+  toggleCloudAutofill: [enabled: boolean]
   checkUpdate: []
 }
 
@@ -134,6 +137,23 @@ function saveTelegramConfig() {
   setTimeout(() => {
     telegramSavedMsg.value = ''
   }, 3000)
+}
+
+function formatCloudStatusLabel(status?: string): string {
+  switch (status) {
+    case 'submitted':
+      return 'Berhasil diisi otomatis'
+    case 'already_filled':
+      return 'Sudah terisi sebelumnya'
+    case 'off_day':
+      return 'Hari libur / tidak ada jadwal'
+    case 'session_expired':
+      return 'Sesi habis — silakan login ulang'
+    case 'error':
+      return 'Gagal dijalankan'
+    default:
+      return status || 'Menunggu jadwal'
+  }
 }
 </script>
 
@@ -317,6 +337,68 @@ function saveTelegramConfig() {
           </button>
         </div>
       </div>
+    </div>
+
+    <!-- Auto-Isi Cloud 23:00 WIB (PWA / iPhone / Laptop Mati) -->
+    <div
+      v-if="!isNative && cloudState?.configured"
+      class="bg-surface-container-lowest rounded-xl p-space-md shadow-sm space-y-3 border border-secondary/20"
+    >
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <h3 class="font-title-md text-title-md text-on-surface">
+              Auto-Isi Cloud 23:00 WIB
+            </h3>
+            <span
+              class="text-[11px] font-semibold px-2 py-0.5 rounded-full"
+              :class="
+                cloudState.enabled
+                  ? 'bg-secondary/15 text-secondary'
+                  : 'bg-surface-container text-on-surface-variant'
+              "
+            >
+              {{ cloudState.enabled ? 'Aktif di Server' : 'Nonaktif' }}
+            </span>
+          </div>
+          <p class="font-body-sm text-body-sm text-on-surface-variant mt-1">
+            Khusus pengguna PWA / iPhone: server tetap mengisi Monev otomatis pukul 23:00 WIB meski HP terkunci atau browser ditutup.
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          :aria-checked="cloudState.enabled"
+          :disabled="cloudState.loading"
+          class="relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-60"
+          :class="cloudState.enabled ? 'bg-secondary' : 'bg-outline-variant'"
+          @click="emit('toggleCloudAutofill', !cloudState.enabled)"
+        >
+          <span
+            class="pointer-events-none inline-block h-5 w-5 transform rounded-full bg-surface shadow transition mt-0.5 ml-0.5"
+            :class="cloudState.enabled ? 'translate-x-5' : 'translate-x-0'"
+          />
+        </button>
+      </div>
+
+      <div
+        v-if="cloudState.lastRunDate"
+        class="bg-surface-container-low rounded-lg p-2.5 font-body-sm text-body-sm text-on-surface-variant"
+      >
+        <span class="font-semibold text-on-surface">Eksekusi terakhir ({{ cloudState.lastRunDate }}):</span>
+        {{ formatCloudStatusLabel(cloudState.lastStatus) }}
+      </div>
+
+      <p
+        v-if="cloudState.lastError"
+        class="font-body-sm text-body-sm text-error bg-error-container/20 rounded-lg p-2.5"
+      >
+        {{ cloudState.lastError }}
+      </p>
+
+      <p class="font-body-sm text-[11px] text-outline leading-relaxed">
+        Privasi: token sesi dienkripsi AES-256 di server hanya untuk auto-isi harian dan otomatis dihapus saat fitur dimatikan atau Anda keluar.
+      </p>
     </div>
 
     <!-- Jam Pengingat Utama & Zona Waktu (FR-01) -->

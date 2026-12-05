@@ -1,0 +1,318 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  buildSupabaseHeaders,
+  decryptToken,
+  encryptToken
+} from '../api/_lib/supabaseCloud.js'
+import cloudHandler from '../api/cloud-autofill.js'
+import cronHandler from '../api/cron-monev.js'
+
+function createMockRes() {
+  return {
+    statusCode: 200,
+    headers: {},
+    body: null,
+    status(code) {
+      this.statusCode = code
+      return this
+    },
+    setHeader(key, value) {
+      this.headers[key] = value
+    },
+    json(payload) {
+      this.body = payload
+      return this
+    },
+    send(payload) {
+      this.body = payload
+      return this
+    },
+    end() {
+      return this
+    }
+  }
+}
+
+describe('Supabase Cloud Auto-Fill security and API flows', () => {
+  const originalEnv = { ...process.env }
+
+  beforeEach(() => {
+    process.env = {
+      ...originalEnv,
+      SUPABASE_URL: 'https://demo-project.supabase.co',
+      SUPABASE_SECRET_KEY: 'sb_secret_test_key_123',
+      CLOUD_ENCRYPTION_KEY: 'super_secret_32_byte_encryption_key_for_tests',
+      CRON_SECRET: 'cron_secret_test'
+    }
+  })
+
+  afterEach(() => {
+    process.env = { ...originalEnv }
+    vi.unstubAllGlobals()
+  })
+
+  it('encrypts and decrypts user tokens with AES-256-GCM and rejects tampering', () => {
+    const secret = process.env.CLOUD_ENCRYPTION_KEY
+    const rawToken = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.sample-payload.sig'
+    const cipher = encryptToken(rawToken, secret)
+
+    expect(cipher.split(':')).toHaveLength(3)
+    expect(cipher).not.toContain(rawToken)
+    expect(decryptToken(cipher, secret)).toBe(rawToken)
+
+    const tampered = cipher.slice(0, -4) + 'AAAA'
+    expect(() => decryptToken(tampered, secret)).toThrow()
+    expect(() => decryptToken(cipher, 'wrong_secret_key')).toThrow()
+  })
+
+  it('uses apikey-only header for sb_secret_ keys and Bearer for legacy JWT keys', () => {
+    const newStyle = buildSupabaseHeaders('sb_secret_abc123')
+    expect(newStyle.apikey).toBe('sb_secret_abc123')
+    expect(newStyle.Authorization).toBeUndefined()
+
+    const legacyStyle = buildSupabaseHeaders('eyJhbGciOiJIUzI1NiJ9.legacy')
+    expect(legacyStyle.apikey).toBe('eyJhbGciOiJIUzI1NiJ9.legacy')
+    expect(legacyStyle.Authorization).toBe('Bearer eyJhbGciOiJIUzI1NiJ9.legacy')
+  })
+
+  it('reports configured=false on GET /api/cloud-autofill when Supabase env is missing', async () => {
+    delete process.env.SUPABASE_URL
+    const res = createMockRes()
+    await cloudHandler({ method: 'GET', headers: {} }, res)
+    expect(res.statusCode).toBe(200)
+    expect(res.body).toEqual({ configured: false, enabled: false })
+  })
+
+  it('verifies Kemnaker token and upserts encrypted subscription on enable, then deletes on disable', async () => {
+    const requests = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init = {}) => {
+        requests.push({ url: String(url), method: init.method || 'GET', body: init.body })
+        if (String(url).endsWith('/users/me')) {
+          return new Response(
+            JSON.stringify({ data: { id: 'usr-99', name: 'Budi Santoso' } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+        if (String(url).includes('/rest/v1/cloud_autofill_subscriptions')) {
+          if (init.method === 'POST') {
+            const parsed = JSON.parse(String(init.body))
+            return new Response(JSON.stringify([{ ...parsed, updated_at: '2026-12-05T10:00:00Z' }]), {
+              status: 201,
+              headers: { 'Content-Type': 'application/json' }
+            })
+          }
+          if (init.method === 'DELETE') {
+            return new Response(null, { status: 204 })
+          }
+        }
+        return new Response('{}', { status: 404 })
+      })
+    )
+
+    // Enable
+    const enableRes = createMockRes()
+    await cloudHandler(
+      {
+        method: 'POST',
+        headers: {},
+        body: {
+          action: 'enable',
+          accessToken: 'kemnaker_tok_abc',
+          telegramChatId: '112233',
+          workDays: [1, 2, 3, 4, 5],
+          timezone: 'WIB'
+        }
+      },
+      enableRes
+    )
+
+    expect(enableRes.statusCode).toBe(200)
+    expect(enableRes.body.enabled).toBe(true)
+
+    const upsertCall = requests.find((r) => r.method === 'POST')
+    expect(upsertCall).toBeTruthy()
+    const stored = JSON.parse(upsertCall.body)
+    expect(stored.portal_user_id).toBe('usr-99')
+    expect(stored.participant_name).toBe('Budi Santoso')
+    expect(stored.encrypted_token).not.toContain('kemnaker_tok_abc')
+    expect(decryptToken(stored.encrypted_token, process.env.CLOUD_ENCRYPTION_KEY)).toBe(
+      'kemnaker_tok_abc'
+    )
+
+    // Disable
+    const disableRes = createMockRes()
+    await cloudHandler(
+      {
+        method: 'POST',
+        headers: {},
+        body: { action: 'disable', accessToken: 'kemnaker_tok_abc' }
+      },
+      disableRes
+    )
+    expect(disableRes.statusCode).toBe(200)
+    expect(disableRes.body.enabled).toBe(false)
+    expect(requests.some((r) => r.method === 'DELETE')).toBe(true)
+  })
+
+  it('rejects expired Kemnaker token with HTTP 401 and does not touch Supabase', async () => {
+    const supabaseCalls = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url) => {
+        if (String(url).includes('supabase.co')) {
+          supabaseCalls.push(url)
+        }
+        return new Response('{}', { status: 401 })
+      })
+    )
+
+    const res = createMockRes()
+    await cloudHandler(
+      {
+        method: 'POST',
+        headers: {},
+        body: { action: 'enable', accessToken: 'expired_token' }
+      },
+      res
+    )
+    expect(res.statusCode).toBe(401)
+    expect(supabaseCalls).toHaveLength(0)
+  })
+
+  it('processes active Supabase subscriptions in cron-monev and disables expired sessions', async () => {
+    const validEncrypted = encryptToken('valid_user_token', process.env.CLOUD_ENCRYPTION_KEY)
+    const expiredEncrypted = encryptToken('expired_user_token', process.env.CLOUD_ENCRYPTION_KEY)
+    const patchCalls = []
+    const postedAuths = []
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init = {}) => {
+        const u = String(url)
+        if (u.includes('/rest/v1/cloud_autofill_subscriptions') && (!init.method || init.method === 'GET')) {
+          return new Response(
+            JSON.stringify([
+              {
+                portal_user_id: 'u1',
+                participant_name: 'Peserta Aktif',
+                encrypted_token: validEncrypted,
+                work_days: [1, 2, 3, 4, 5, 6, 7],
+                timezone: 'WIB',
+                holiday_override_date: null
+              },
+              {
+                portal_user_id: 'u2',
+                participant_name: 'Peserta Expired',
+                encrypted_token: expiredEncrypted,
+                work_days: [1, 2, 3, 4, 5, 6, 7],
+                timezone: 'WIB',
+                holiday_override_date: null
+              }
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+
+        if (u.includes('/rest/v1/cloud_autofill_subscriptions') && init.method === 'PATCH') {
+          patchCalls.push({ url: u, body: JSON.parse(String(init.body)) })
+          return new Response(null, { status: 204 })
+        }
+
+        const auth = init.headers?.Authorization || ''
+        if (u.endsWith('/users/me/home')) {
+          if (auth === 'Bearer expired_user_token') {
+            return new Response('{}', { status: 401 })
+          }
+          return new Response(
+            JSON.stringify({ data: { has_attendance: false, is_holiday: false } }),
+            { status: 200 }
+          )
+        }
+        if (u.endsWith('/users/me')) {
+          return new Response(JSON.stringify({ data: { id: 'u1' } }), { status: 200 })
+        }
+        if (u.includes('/daily-logs')) {
+          return new Response(
+            JSON.stringify({ data: [{ date: '2026-12-04', activity_log: 'Aktivitas harian' }] }),
+            { status: 200 }
+          )
+        }
+        if (u.endsWith('/attendances/with-daily-log')) {
+          postedAuths.push(auth)
+          return new Response(JSON.stringify({ ok: true }), { status: 201 })
+        }
+        return new Response('{}', { status: 404 })
+      })
+    )
+
+    const res = createMockRes()
+    await cronHandler({ headers: { authorization: 'Bearer cron_secret_test' } }, res)
+
+    expect(res.statusCode).toBe(200)
+    expect(res.body.totalAccounts).toBe(2)
+    expect(postedAuths).toEqual(['Bearer valid_user_token'])
+
+    const u1Patch = patchCalls.find((p) => p.url.includes('u1'))
+    const u2Patch = patchCalls.find((p) => p.url.includes('u2'))
+    expect(u1Patch.body.last_status).toBe('submitted')
+    expect(u1Patch.body.last_error).toBeNull()
+    expect(u1Patch.body.enabled).toBeUndefined()
+    expect(u2Patch.body.last_status).toBe('session_expired')
+    expect(u2Patch.body.last_error).toBe('Sesi MagangHub habis')
+    expect(u2Patch.body.enabled).toBe(false)
+  })
+
+  it('clears last_error for off_day/already_filled and requires CRON_SECRET on Vercel', async () => {
+    process.env.VERCEL = '1'
+    delete process.env.CRON_SECRET
+
+    const unauthRes = createMockRes()
+    await cronHandler({ headers: {} }, unauthRes)
+    expect(unauthRes.statusCode).toBe(401)
+
+    process.env.CRON_SECRET = 'cron_secret_test'
+    const validEncrypted = encryptToken('tok_offday', process.env.CLOUD_ENCRYPTION_KEY)
+    const patchCalls = []
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init = {}) => {
+        const u = String(url)
+        if (u.includes('/rest/v1/cloud_autofill_subscriptions') && (!init.method || init.method === 'GET')) {
+          return new Response(
+            JSON.stringify([
+              {
+                portal_user_id: 'u_off',
+                participant_name: 'Peserta Libur',
+                encrypted_token: validEncrypted,
+                work_days: [1, 2, 3, 4, 5, 6, 7],
+                timezone: 'WIB',
+                holiday_override_date: null
+              }
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+        if (u.includes('/rest/v1/cloud_autofill_subscriptions') && init.method === 'PATCH') {
+          patchCalls.push(JSON.parse(String(init.body)))
+          return new Response(null, { status: 204 })
+        }
+        if (u.endsWith('/users/me/home')) {
+          return new Response(
+            JSON.stringify({ data: { has_attendance: false, is_holiday: true } }),
+            { status: 200 }
+          )
+        }
+        return new Response('{}', { status: 404 })
+      })
+    )
+
+    const res = createMockRes()
+    await cronHandler({ headers: { authorization: 'Bearer cron_secret_test' } }, res)
+    expect(res.statusCode).toBe(200)
+    expect(patchCalls[0].last_status).toBe('off_day')
+    expect(patchCalls[0].last_error).toBeNull()
+  })
+})

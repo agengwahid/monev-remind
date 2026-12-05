@@ -1,5 +1,7 @@
 /node_modules
 /dist
+/dist-extension
+/dist-shared-hosting
 /dist-ssr
 /android
 /ios

@@ -24,9 +24,16 @@ import {
   type LatestDailyLogDraft,
   type MonevStatusCheckResult
 } from '@/services/monevPortalService'
+import {
+  DEFAULT_CLOUD_AUTOFILL_STATE,
+  fetchCloudAutofillStatus,
+  isCloudAutofillWebSupported,
+  mutateCloudAutofill
+} from '@/services/cloudAutofillService'
 import { sendTelegramReminder } from '@/services/telegramService'
 import type {
   AlarmRule,
+  CloudAutofillState,
   InternProfile,
   MonevRecord,
   NotificationLog,
@@ -51,6 +58,7 @@ const schedule = ref<ScheduleConfig>({ ...DEFAULT_SCHEDULE })
 const alarms = ref<AlarmRule[]>([...DEFAULT_ALARMS])
 const records = ref<MonevRecord[]>([])
 const notifications = ref<NotificationLog[]>([])
+const cloudState = ref<CloudAutofillState>({ ...DEFAULT_CLOUD_AUTOFILL_STATE })
 
 function createDefaultTodayRecord(dateKey: string): MonevRecord {
   return {
@@ -142,6 +150,9 @@ export function useMagangStore() {
         schedule.value.autoFillAt2300,
         schedule.value.autoFillTime
       )
+      if (isCloudAutofillWebSupported()) {
+        refreshCloudAutofillStatus().catch(() => {})
+      }
       isInitialized.value = true
     } catch {
       alarms.value = [...DEFAULT_ALARMS]
@@ -273,6 +284,72 @@ export function useMagangStore() {
     }
     await db.profile.put(next).catch(() => {})
     profile.value = next
+    if (patch.telegramChatId !== undefined && cloudState.value.enabled) {
+      syncCloudPreferences().catch(() => {})
+    }
+  }
+
+  async function refreshCloudAutofillStatus(): Promise<void> {
+    if (!isCloudAutofillWebSupported()) {
+      cloudState.value = { ...DEFAULT_CLOUD_AUTOFILL_STATE }
+      return
+    }
+    cloudState.value = { ...cloudState.value, loading: true }
+    const next = await fetchCloudAutofillStatus(profile.value.portalAccessToken)
+    cloudState.value = next
+    if (next.configured && next.enabled !== Boolean(schedule.value.cloudAutoFillEnabled)) {
+      const updatedSched: ScheduleConfig = { ...schedule.value, cloudAutoFillEnabled: next.enabled }
+      await db.schedule.put(updatedSched).catch(() => {})
+      schedule.value = updatedSched
+    }
+  }
+
+  async function syncCloudPreferences(): Promise<void> {
+    if (!isCloudAutofillWebSupported() || !cloudState.value.enabled) return
+    if (!profile.value.portalAccessToken) return
+    await mutateCloudAutofill('sync', {
+      accessToken: profile.value.portalAccessToken,
+      telegramChatId: profile.value.telegramChatId,
+      workDays: schedule.value.workDays,
+      timezone: schedule.value.timezone,
+      holidayOverrideDate: todayRecord.value.isHolidayOverride ? todayKey.value : ''
+    })
+  }
+
+  async function toggleCloudAutofill(
+    nextEnabled?: boolean
+  ): Promise<{ ok: boolean; message: string }> {
+    const targetEnabled = nextEnabled ?? !cloudState.value.enabled
+    cloudState.value = { ...cloudState.value, loading: true, lastError: '' }
+    const res = await mutateCloudAutofill(targetEnabled ? 'enable' : 'disable', {
+      accessToken: profile.value.portalAccessToken,
+      telegramChatId: profile.value.telegramChatId,
+      workDays: schedule.value.workDays,
+      timezone: schedule.value.timezone,
+      holidayOverrideDate: todayRecord.value.isHolidayOverride ? todayKey.value : ''
+    })
+
+    cloudState.value = {
+      ...cloudState.value,
+      configured: res.configured,
+      loading: false,
+      enabled: res.ok ? res.enabled : cloudState.value.enabled,
+      lastStatus: res.lastStatus ?? cloudState.value.lastStatus,
+      lastRunDate: res.lastRunDate ?? cloudState.value.lastRunDate,
+      lastError: res.ok ? '' : res.message,
+      message: res.ok ? res.message : ''
+    }
+
+    if (res.ok) {
+      const updatedSched: ScheduleConfig = {
+        ...schedule.value,
+        cloudAutoFillEnabled: res.enabled
+      }
+      await db.schedule.put(updatedSched).catch(() => {})
+      schedule.value = updatedSched
+    }
+
+    return { ok: res.ok, message: res.message }
   }
 
   async function syncPortalStatus(options?: {
@@ -600,10 +677,30 @@ export function useMagangStore() {
     token: string
   ): Promise<MonevStatusCheckResult> {
     await updateProfile({ portalAccessToken: token.trim() })
-    return syncPortalStatus()
+    const res = await syncPortalStatus()
+    if (isCloudAutofillWebSupported() && res.outcome !== 'session_expired') {
+      await refreshCloudAutofillStatus().catch(() => {})
+      if (cloudState.value.enabled) {
+        syncCloudPreferences().catch(() => {})
+      }
+    }
+    return res
   }
 
   async function disconnectPortal(): Promise<void> {
+    if (isCloudAutofillWebSupported() && profile.value.portalAccessToken) {
+      await mutateCloudAutofill('disable', {
+        accessToken: profile.value.portalAccessToken
+      }).catch(() => {})
+      cloudState.value = {
+        ...cloudState.value,
+        enabled: false,
+        lastStatus: '',
+        lastRunDate: '',
+        lastError: '',
+        message: ''
+      }
+    }
     await clearPortalSessionCookie()
     await db.records.clear().catch(() => {})
     records.value = []
@@ -645,6 +742,9 @@ export function useMagangStore() {
     }
 
     await syncAlarmsToDevice()
+    if (cloudState.value.enabled && (patch.workDays || patch.timezone)) {
+      syncCloudPreferences().catch(() => {})
+    }
   }
 
   async function replaceSyncedHistory(synced: MonevRecord[]): Promise<void> {
@@ -695,6 +795,9 @@ export function useMagangStore() {
     }
     await upsertRecord(next)
     await syncAlarmsToDevice()
+    if (cloudState.value.enabled) {
+      syncCloudPreferences().catch(() => {})
+    }
   }
 
   async function addNotification(
@@ -755,6 +858,7 @@ export function useMagangStore() {
     alarms: readonly(alarms),
     records: readonly(records),
     notifications: readonly(notifications),
+    cloudState: readonly(cloudState),
     todayKey,
     todayRecord,
     latestLogDraft,
@@ -781,6 +885,8 @@ export function useMagangStore() {
     connectWithAccessToken,
     disconnectPortal,
     updateSchedule,
+    refreshCloudAutofillStatus,
+    toggleCloudAutofill,
     toggleHolidayToday,
     addNotification,
     markAllNotificationsRead,

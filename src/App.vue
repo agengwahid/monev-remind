@@ -15,6 +15,7 @@ import UpdatePromptModal from '@/components/modals/UpdatePromptModal.vue'
 import CustomNotificationModal from '@/components/modals/CustomNotificationModal.vue'
 import { useMagangStore } from '@/composables/useMagangStore'
 import { useReminderEngine } from '@/composables/useReminderEngine'
+import { isNativePlatform } from '@/services/capacitorBridge'
 import { checkForAppUpdate, type AppUpdateInfo } from '@/services/updateService'
 import type { LatestDailyLogDraft } from '@/services/monevPortalService'
 import type { AlarmRule, AppTab } from '@/types/app'
@@ -67,8 +68,10 @@ async function handleCheckForUpdate(manual = false) {
 }
 
 onMounted(() => {
-  // Check for app update in the background when app loads
-  handleCheckForUpdate(false)
+  // Auto-check APK update only inside native Android app; web/PWA updates automatically via service worker
+  if (isNativePlatform()) {
+    handleCheckForUpdate(false)
+  }
 })
 
 async function handleSyncNow() {
@@ -129,6 +132,13 @@ async function handleTestAlarm() {
     return
   }
   showToast('Alarm pengingat Monev dipicu!')
+}
+
+async function handleToggleCloudAutofill(enabled: boolean) {
+  const res = await store.toggleCloudAutofill(enabled)
+  if (res.message) {
+    showToast(res.message)
+  }
 }
 </script>
 
@@ -195,6 +205,7 @@ async function handleTestAlarm() {
           :schedule="store.schedule.value"
           :alarms="store.alarms.value"
           :profile="store.profile.value"
+          :cloud-state="store.cloudState.value"
           :is-holiday-today="
             store.todayRecord.value.isHolidayOverride ||
             store.todayRecord.value.status === 'libur'
@@ -207,6 +218,7 @@ async function handleTestAlarm() {
           @toggle-holiday-today="store.toggleHolidayToday()"
           @test-alarm="handleTestAlarm"
           @update-profile="store.updateProfile($event)"
+          @toggle-cloud-autofill="handleToggleCloudAutofill"
           @check-update="handleCheckForUpdate(true)"
         />
 

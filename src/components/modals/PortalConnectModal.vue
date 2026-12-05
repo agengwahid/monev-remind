@@ -121,14 +121,14 @@ function submitToken() {
             {{
               isNative
                 ? '1. Login Resmi SIAPkerja di Dalam Aplikasi'
-                : 'Mode Android APK vs Pratinjau Browser Laptop'
+                : 'Mode Android APK vs Browser Web'
             }}
           </p>
           <p class="font-body-sm text-body-sm text-on-surface-variant">
             {{
               isNative
                 ? 'Ketuk tombol di bawah untuk login akun Kemnaker langsung di WebView aman. Password tidak pernah disimpan; aplikasi hanya membaca status has_attendance dari sesi aktif Anda.'
-                : 'Di APK Android, login langsung lewat In-App WebView agar cookie sesi tersimpan otomatis. Untuk uji koneksi live di pratinjau browser laptop (karena kebijakan CORS browser), tempel Access Token sesi sementara di bawah:'
+                : 'Di APK Android, login langsung lewat In-App WebView agar cookie sesi tersimpan otomatis. Untuk koneksi di browser web / PWA, tempel Access Token sesi Anda di bawah:'
             }}
           </p>
 
@@ -155,7 +155,7 @@ function submitToken() {
         >
           <div class="flex items-center justify-between gap-2">
             <span class="font-label-md text-label-md text-on-surface font-semibold">
-              Uji Koneksi Live di Browser Laptop
+              Sinkronisasi Sesi di Browser Web
             </span>
             <button
               type="button"

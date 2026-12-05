@@ -44,6 +44,18 @@ export interface ScheduleConfig {
   autoFillAt2300: boolean
   autoFillTime: string // Default '23:00'
   lastAutoFilledDate?: string
+  cloudAutoFillEnabled?: boolean
+}
+
+export interface CloudAutofillState {
+  supported: boolean
+  configured: boolean
+  loading: boolean
+  enabled: boolean
+  lastStatus: string
+  lastRunDate: string
+  lastError: string
+  message: string
 }
 
 export interface AlarmRule {

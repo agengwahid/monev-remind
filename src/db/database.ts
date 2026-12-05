@@ -57,7 +57,8 @@ export const DEFAULT_SCHEDULE: ScheduleConfig = {
   syncNationalHolidays: true,
   autoFillAt2300: true,
   autoFillTime: '23:00',
-  lastAutoFilledDate: ''
+  lastAutoFilledDate: '',
+  cloudAutoFillEnabled: false
 }
 
 export const DEFAULT_ALARMS: AlarmRule[] = [

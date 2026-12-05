@@ -1,0 +1,174 @@
+import { Capacitor } from '@capacitor/core'
+import { isBrowserExtension } from '@/services/monevPortalService'
+import type { CloudAutofillState, TimezoneLabel } from '@/types/app'
+
+export const DEFAULT_CLOUD_AUTOFILL_STATE: CloudAutofillState = {
+  supported: false,
+  configured: false,
+  loading: false,
+  enabled: false,
+  lastStatus: '',
+  lastRunDate: '',
+  lastError: '',
+  message: ''
+}
+
+export function isCloudAutofillWebSupported(): boolean {
+  if (typeof window === 'undefined') return false
+  if (Capacitor.isNativePlatform()) return false
+  if (isBrowserExtension()) return false
+  return true
+}
+
+function getCloudApiEndpoint(): string {
+  const base =
+    typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL
+      ? import.meta.env.BASE_URL
+      : '/'
+  return base === './' ? './api/cloud-autofill' : '/api/cloud-autofill'
+}
+
+interface CloudApiPayload {
+  configured?: boolean
+  enabled?: boolean
+  lastStatus?: string
+  lastRunDate?: string
+  lastError?: string
+  message?: string
+  error?: string
+}
+
+export async function fetchCloudAutofillStatus(
+  accessToken?: string
+): Promise<CloudAutofillState> {
+  if (!isCloudAutofillWebSupported()) {
+    return { ...DEFAULT_CLOUD_AUTOFILL_STATE }
+  }
+
+  try {
+    const headers: Record<string, string> = { Accept: 'application/json' }
+    const clean = accessToken?.replace(/^Bearer\s+/i, '').trim()
+    if (clean) {
+      headers.Authorization = `Bearer ${clean}`
+    }
+
+    const res = await fetch(getCloudApiEndpoint(), { method: 'GET', headers })
+    const contentType = res.headers.get('content-type') || ''
+    if (!contentType.includes('application/json')) {
+      return { ...DEFAULT_CLOUD_AUTOFILL_STATE }
+    }
+
+    const data = (await res.json()) as CloudApiPayload
+    if (!data.configured) {
+      return {
+        ...DEFAULT_CLOUD_AUTOFILL_STATE,
+        supported: true,
+        configured: false
+      }
+    }
+
+    return {
+      supported: true,
+      configured: true,
+      loading: false,
+      enabled: Boolean(data.enabled),
+      lastStatus: data.lastStatus || '',
+      lastRunDate: data.lastRunDate || '',
+      lastError: data.lastError || data.error || '',
+      message: data.message || ''
+    }
+  } catch {
+    return { ...DEFAULT_CLOUD_AUTOFILL_STATE }
+  }
+}
+
+export async function mutateCloudAutofill(
+  action: 'enable' | 'disable' | 'sync',
+  payload: {
+    accessToken?: string
+    telegramChatId?: string
+    workDays?: ReadonlyArray<number>
+    timezone?: TimezoneLabel
+    holidayOverrideDate?: string | null
+  }
+): Promise<{
+  ok: boolean
+  configured: boolean
+  enabled: boolean
+  lastStatus?: string
+  lastRunDate?: string
+  message: string
+}> {
+  if (!isCloudAutofillWebSupported()) {
+    return {
+      ok: false,
+      configured: false,
+      enabled: false,
+      message: 'Auto-Isi Cloud hanya tersedia di versi Web/PWA.'
+    }
+  }
+
+  const clean = payload.accessToken?.replace(/^Bearer\s+/i, '').trim()
+  if (!clean) {
+    return {
+      ok: false,
+      configured: true,
+      enabled: false,
+      message: 'Token sesi MagangHub belum tersedia. Silakan login ulang.'
+    }
+  }
+
+  try {
+    const res = await fetch(getCloudApiEndpoint(), {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        action,
+        accessToken: clean,
+        telegramChatId: payload.telegramChatId || '',
+        workDays: payload.workDays ? [...payload.workDays] : [1, 2, 3, 4, 5],
+        timezone: payload.timezone || 'WIB',
+        holidayOverrideDate: payload.holidayOverrideDate || ''
+      })
+    })
+
+    const contentType = res.headers.get('content-type') || ''
+    if (!contentType.includes('application/json')) {
+      return {
+        ok: false,
+        configured: false,
+        enabled: false,
+        message: 'Server saat ini belum mendukung fungsi Cloud Auto-Fill.'
+      }
+    }
+
+    const data = (await res.json()) as CloudApiPayload
+    if (!res.ok) {
+      return {
+        ok: false,
+        configured: data.configured !== false,
+        enabled: false,
+        message: data.error || `Gagal menghubungi server (${res.status}).`
+      }
+    }
+
+    return {
+      ok: true,
+      configured: Boolean(data.configured),
+      enabled: Boolean(data.enabled),
+      lastStatus: data.lastStatus || '',
+      lastRunDate: data.lastRunDate || '',
+      message: data.message || ''
+    }
+  } catch {
+    return {
+      ok: false,
+      configured: true,
+      enabled: false,
+      message: 'Gagal terhubung ke server Cloud Auto-Fill.'
+    }
+  }
+}
