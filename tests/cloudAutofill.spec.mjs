@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   buildSupabaseHeaders,
   decryptToken,
-  encryptToken
+  encryptToken,
+  getSupabaseConfig
 } from '../api/_lib/supabaseCloud.js'
 import cloudHandler from '../api/cloud-autofill.js'
 import cronHandler from '../api/cron-monev.js'
@@ -73,6 +74,9 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
     const legacyStyle = buildSupabaseHeaders('eyJhbGciOiJIUzI1NiJ9.legacy')
     expect(legacyStyle.apikey).toBe('eyJhbGciOiJIUzI1NiJ9.legacy')
     expect(legacyStyle.Authorization).toBe('Bearer eyJhbGciOiJIUzI1NiJ9.legacy')
+
+    process.env.SUPABASE_URL = 'https://demo-project.supabase.co/rest/v1/'
+    expect(getSupabaseConfig().url).toBe('https://demo-project.supabase.co')
   })
 
   it('reports configured=false on GET /api/cloud-autofill when Supabase env is missing', async () => {

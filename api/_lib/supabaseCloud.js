@@ -10,7 +10,10 @@ const TABLE_NAME = 'cloud_autofill_subscriptions'
 const CIPHER_ALGO = 'aes-256-gcm'
 
 export function getSupabaseConfig() {
-  const url = (process.env.SUPABASE_URL || '').replace(/\/+$/, '').trim()
+  const url = (process.env.SUPABASE_URL || '')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/rest\/v1$/i, '')
   const secretKey = (
     process.env.SUPABASE_SECRET_KEY ||
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
