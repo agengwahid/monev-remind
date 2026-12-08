@@ -4,6 +4,7 @@
  * Identitas pengguna selalu diverifikasi langsung ke API resmi Kemnaker (/users/me).
  */
 
+import { applyCorsHeaders } from './_lib/cors.js'
 import {
   deleteCloudSubscription,
   getCloudSubscription,
@@ -31,13 +32,8 @@ function extractToken(req, body) {
 }
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept')
-
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end()
-  }
+  const cors = applyCorsHeaders(req, res, 'GET, POST, OPTIONS')
+  if (!cors.ok || cors.isPreflight) return
 
   const cfg = getSupabaseConfig()
 

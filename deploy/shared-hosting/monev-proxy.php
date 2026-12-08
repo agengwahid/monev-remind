@@ -4,13 +4,31 @@
  * Meneruskan request /monev-api/* dengan header Origin & Referer resmi Kemnaker untuk bypass CORS.
  */
 
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS');
+header('Vary: Origin');
+$origin = trim((string) ($_SERVER['HTTP_ORIGIN'] ?? ''));
+$host = trim((string) ($_SERVER['HTTP_HOST'] ?? ''));
+if ($origin !== '') {
+    $allowedOrigins = $host !== '' ? ['https://' . $host, 'http://' . $host] : [];
+    if (!in_array(rtrim($origin, '/'), $allowedOrigins, true)) {
+        http_response_code(403);
+        header('Content-Type: application/json');
+        echo json_encode(['error' => 'Forbidden: Origin tidak diizinkan.']);
+        exit;
+    }
+    header('Access-Control-Allow-Origin: ' . rtrim($origin, '/'));
+}
+header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
 header('Access-Control-Allow-Headers: Authorization, Content-Type, Accept');
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 if ($method === 'OPTIONS') {
     http_response_code(200);
+    exit;
+}
+if (!in_array($method, ['GET', 'POST'], true)) {
+    http_response_code(405);
+    header('Content-Type: application/json');
+    echo json_encode(['error' => 'Method Not Allowed']);
     exit;
 }
 
@@ -22,12 +40,32 @@ if (!function_exists('curl_init')) {
 }
 
 $rawPath = $_GET['path'] ?? '';
-$cleanPath = ltrim((string) $rawPath, '/');
+$cleanPath = trim((string) $rawPath, '/');
 
 if ($cleanPath === '' || strpos($cleanPath, '..') !== false) {
     http_response_code(400);
     header('Content-Type: application/json');
     echo json_encode(['error' => 'Invalid API endpoint path']);
+    exit;
+}
+
+$allowedPatterns = [
+    '#^users/me(/home)?$#',
+    '#^attendances(/with-daily-log)?$#',
+    '#^daily-logs$#',
+    '#^holidays$#',
+];
+$isAllowedPath = false;
+foreach ($allowedPatterns as $pattern) {
+    if (preg_match($pattern, $cleanPath) === 1) {
+        $isAllowedPath = true;
+        break;
+    }
+}
+if (!$isAllowedPath) {
+    http_response_code(403);
+    header('Content-Type: application/json');
+    echo json_encode(['error' => 'Endpoint tidak diizinkan melalui proxy ini.']);
     exit;
 }
 

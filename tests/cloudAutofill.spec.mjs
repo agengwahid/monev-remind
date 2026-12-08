@@ -7,6 +7,7 @@ import {
 } from '../api/_lib/supabaseCloud.js'
 import cloudHandler from '../api/cloud-autofill.js'
 import cronHandler from '../api/cron-monev.js'
+import proxyHandler from '../api/monev-proxy.js'
 
 function createMockRes() {
   return {
@@ -318,5 +319,59 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
     expect(res.statusCode).toBe(200)
     expect(patchCalls[0].last_status).toBe('off_day')
     expect(patchCalls[0].last_error).toBeNull()
+  })
+
+  it('blocks unauthorized cross-origin requests and disallowed proxy endpoints/methods', async () => {
+    const evilCloudRes = createMockRes()
+    await cloudHandler(
+      {
+        method: 'GET',
+        headers: {
+          host: 'monev-remind-we84.vercel.app',
+          origin: 'https://evil-site.example'
+        }
+      },
+      evilCloudRes
+    )
+    expect(evilCloudRes.statusCode).toBe(403)
+    expect(evilCloudRes.headers['Access-Control-Allow-Origin']).toBeUndefined()
+
+    const sameOriginRes = createMockRes()
+    await cloudHandler(
+      {
+        method: 'GET',
+        headers: {
+          host: 'monev-remind-we84.vercel.app',
+          origin: 'https://monev-remind-we84.vercel.app'
+        }
+      },
+      sameOriginRes
+    )
+    expect(sameOriginRes.statusCode).toBe(200)
+    expect(sameOriginRes.headers['Access-Control-Allow-Origin']).toBe(
+      'https://monev-remind-we84.vercel.app'
+    )
+
+    const blockedPathRes = createMockRes()
+    await proxyHandler(
+      {
+        method: 'GET',
+        query: { path: 'admin/users' },
+        headers: { host: 'monev-remind-we84.vercel.app' }
+      },
+      blockedPathRes
+    )
+    expect(blockedPathRes.statusCode).toBe(403)
+
+    const blockedMethodRes = createMockRes()
+    await proxyHandler(
+      {
+        method: 'DELETE',
+        query: { path: 'attendances' },
+        headers: { host: 'monev-remind-we84.vercel.app' }
+      },
+      blockedMethodRes
+    )
+    expect(blockedMethodRes.statusCode).toBe(405)
   })
 })

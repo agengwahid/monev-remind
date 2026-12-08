@@ -397,7 +397,7 @@ function formatCloudStatusLabel(status?: string): string {
       </p>
 
       <p class="font-body-sm text-[11px] text-outline leading-relaxed">
-        Privasi: token sesi dienkripsi AES-256 di server hanya untuk auto-isi harian dan otomatis dihapus saat fitur dimatikan atau Anda keluar.
+        Catatan sesi: token MagangHub berlaku <strong>6 jam</strong> — agar Auto-Isi Cloud 23:00 WIB berjalan mulus, perbarui token setelah pukul 18:00 WIB. Privasi: token dienkripsi AES-256 di server dan otomatis dihapus saat fitur dimatikan atau Anda keluar.
       </p>
     </div>
 

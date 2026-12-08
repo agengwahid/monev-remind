@@ -41,7 +41,7 @@ export const DEFAULT_PROFILE: InternProfile = {
   telegramBotToken: '',
   telegramChatId: '',
   sessionLastVerifiedAt: null,
-  sessionTimeoutHours: 12,
+  sessionTimeoutHours: 6,
   portalSyncState: 'disconnected',
   lastPortalSyncAt: null,
   lastPortalSyncNote: 'Belum terhubung ke akun Monev MagangHub',
