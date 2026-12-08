@@ -317,12 +317,18 @@ export function useMagangStore() {
   }
 
   async function toggleCloudAutofill(
-    nextEnabled?: boolean
+    nextEnabled?: boolean,
+    options?: {
+      consentAccepted?: boolean
+      refreshCookie?: string | null
+    }
   ): Promise<{ ok: boolean; message: string }> {
     const targetEnabled = nextEnabled ?? !cloudState.value.enabled
     cloudState.value = { ...cloudState.value, loading: true, lastError: '' }
     const res = await mutateCloudAutofill(targetEnabled ? 'enable' : 'disable', {
       accessToken: profile.value.portalAccessToken,
+      consentAccepted: targetEnabled ? Boolean(options?.consentAccepted) : undefined,
+      refreshCookie: options?.refreshCookie,
       telegramChatId: profile.value.telegramChatId,
       workDays: schedule.value.workDays,
       timezone: schedule.value.timezone,
@@ -334,6 +340,9 @@ export function useMagangStore() {
       configured: res.configured,
       loading: false,
       enabled: res.ok ? res.enabled : cloudState.value.enabled,
+      hasRefreshCookie: res.ok
+        ? Boolean(res.hasRefreshCookie)
+        : cloudState.value.hasRefreshCookie,
       lastStatus: res.lastStatus ?? cloudState.value.lastStatus,
       lastRunDate: res.lastRunDate ?? cloudState.value.lastRunDate,
       lastError: res.ok ? '' : res.message,
@@ -695,6 +704,7 @@ export function useMagangStore() {
       cloudState.value = {
         ...cloudState.value,
         enabled: false,
+        hasRefreshCookie: false,
         lastStatus: '',
         lastRunDate: '',
         lastError: '',

@@ -7,6 +7,7 @@ create table if not exists public.cloud_autofill_subscriptions (
   portal_user_id text primary key,
   participant_name text not null default 'Peserta',
   encrypted_token text not null,
+  encrypted_refresh_cookie text,
   telegram_chat_id text,
   work_days integer[] not null default '{1,2,3,4,5}',
   timezone text not null default 'WIB',
@@ -18,6 +19,10 @@ create table if not exists public.cloud_autofill_subscriptions (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+-- Migrasi aman jika tabel sudah dibuat sebelumnya
+alter table public.cloud_autofill_subscriptions
+  add column if not exists encrypted_refresh_cookie text;
 
 -- Index parsial agar Cron 23:00 WIB hanya memindai peserta yang aktif
 create index if not exists idx_cloud_autofill_enabled

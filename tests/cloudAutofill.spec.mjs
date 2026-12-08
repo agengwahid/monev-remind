@@ -7,6 +7,7 @@ import {
 } from '../api/_lib/supabaseCloud.js'
 import cloudHandler from '../api/cloud-autofill.js'
 import cronHandler from '../api/cron-monev.js'
+import proxyHandler from '../api/monev-proxy.js'
 
 function createMockRes() {
   return {
@@ -115,7 +116,22 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
       })
     )
 
-    // Enable
+    // Enable without consent should be rejected
+    const noConsentRes = createMockRes()
+    await cloudHandler(
+      {
+        method: 'POST',
+        headers: {},
+        body: {
+          action: 'enable',
+          accessToken: 'kemnaker_tok_abc'
+        }
+      },
+      noConsentRes
+    )
+    expect(noConsentRes.statusCode).toBe(400)
+
+    // Enable with consent + optional refreshCookie
     const enableRes = createMockRes()
     await cloudHandler(
       {
@@ -123,7 +139,9 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
         headers: {},
         body: {
           action: 'enable',
+          consentAccepted: true,
           accessToken: 'kemnaker_tok_abc',
+          refreshCookie: 'refresh_token=cookie_secret_v1',
           telegramChatId: '112233',
           workDays: [1, 2, 3, 4, 5],
           timezone: 'WIB'
@@ -134,6 +152,7 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
 
     expect(enableRes.statusCode).toBe(200)
     expect(enableRes.body.enabled).toBe(true)
+    expect(enableRes.body.hasRefreshCookie).toBe(true)
 
     const upsertCall = requests.find((r) => r.method === 'POST')
     expect(upsertCall).toBeTruthy()
@@ -141,8 +160,12 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
     expect(stored.portal_user_id).toBe('usr-99')
     expect(stored.participant_name).toBe('Budi Santoso')
     expect(stored.encrypted_token).not.toContain('kemnaker_tok_abc')
+    expect(stored.encrypted_refresh_cookie).not.toContain('cookie_secret_v1')
     expect(decryptToken(stored.encrypted_token, process.env.CLOUD_ENCRYPTION_KEY)).toBe(
       'kemnaker_tok_abc'
+    )
+    expect(decryptToken(stored.encrypted_refresh_cookie, process.env.CLOUD_ENCRYPTION_KEY)).toBe(
+      'refresh_token=cookie_secret_v1'
     )
 
     // Disable
@@ -318,5 +341,148 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
     expect(res.statusCode).toBe(200)
     expect(patchCalls[0].last_status).toBe('off_day')
     expect(patchCalls[0].last_error).toBeNull()
+  })
+
+  it('blocks unauthorized cross-origin requests and disallowed proxy endpoints/methods', async () => {
+    const evilCloudRes = createMockRes()
+    await cloudHandler(
+      {
+        method: 'GET',
+        headers: {
+          host: 'monev-remind-we84.vercel.app',
+          origin: 'https://evil-site.example'
+        }
+      },
+      evilCloudRes
+    )
+    expect(evilCloudRes.statusCode).toBe(403)
+    expect(evilCloudRes.headers['Access-Control-Allow-Origin']).toBeUndefined()
+
+    const sameOriginRes = createMockRes()
+    await cloudHandler(
+      {
+        method: 'GET',
+        headers: {
+          host: 'monev-remind-we84.vercel.app',
+          origin: 'https://monev-remind-we84.vercel.app'
+        }
+      },
+      sameOriginRes
+    )
+    expect(sameOriginRes.statusCode).toBe(200)
+    expect(sameOriginRes.headers['Access-Control-Allow-Origin']).toBe(
+      'https://monev-remind-we84.vercel.app'
+    )
+
+    const blockedPathRes = createMockRes()
+    await proxyHandler(
+      {
+        method: 'GET',
+        query: { path: 'admin/users' },
+        headers: { host: 'monev-remind-we84.vercel.app' }
+      },
+      blockedPathRes
+    )
+    expect(blockedPathRes.statusCode).toBe(403)
+
+    const blockedMethodRes = createMockRes()
+    await proxyHandler(
+      {
+        method: 'DELETE',
+        query: { path: 'attendances' },
+        headers: { host: 'monev-remind-we84.vercel.app' }
+      },
+      blockedMethodRes
+    )
+    expect(blockedMethodRes.statusCode).toBe(405)
+  })
+
+  it('auto-refreshes expired 6h access token using encrypted refresh cookie during cron run', async () => {
+    const oldTokenEnc = encryptToken('expired_6h_token', process.env.CLOUD_ENCRYPTION_KEY)
+    const oldCookieEnc = encryptToken('refresh_token=rc_old', process.env.CLOUD_ENCRYPTION_KEY)
+    const patchCalls = []
+    let postedAuth = ''
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init = {}) => {
+        const u = String(url)
+        if (u.includes('/rest/v1/cloud_autofill_subscriptions') && (!init.method || init.method === 'GET')) {
+          return new Response(
+            JSON.stringify([
+              {
+                portal_user_id: 'u_ref',
+                participant_name: 'Peserta Refresh',
+                encrypted_token: oldTokenEnc,
+                encrypted_refresh_cookie: oldCookieEnc,
+                work_days: [1, 2, 3, 4, 5, 6, 7],
+                timezone: 'WIB',
+                holiday_override_date: null
+              }
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+
+        if (u.includes('/rest/v1/cloud_autofill_subscriptions') && init.method === 'PATCH') {
+          patchCalls.push(JSON.parse(String(init.body)))
+          return new Response(null, { status: 204 })
+        }
+
+        if (u.endsWith('/auth/refresh')) {
+          expect(init.headers?.Cookie).toBe('refresh_token=rc_old')
+          const headers = new Headers({ 'Content-Type': 'application/json' })
+          headers.append('set-cookie', 'refresh_token=rc_new_rotated; Path=/; HttpOnly')
+          return new Response(JSON.stringify({ data: { access_token: 'fresh_6h_token' } }), {
+            status: 200,
+            headers
+          })
+        }
+
+        const auth = init.headers?.Authorization || ''
+        if (u.endsWith('/users/me/home')) {
+          if (auth === 'Bearer expired_6h_token') {
+            return new Response('{}', { status: 401 })
+          }
+          return new Response(
+            JSON.stringify({ data: { has_attendance: false, is_holiday: false } }),
+            { status: 200 }
+          )
+        }
+        if (u.endsWith('/users/me')) {
+          return new Response(JSON.stringify({ data: { id: 'u_ref' } }), { status: 200 })
+        }
+        if (u.includes('/daily-logs')) {
+          return new Response(
+            JSON.stringify({ data: [{ date: '2026-12-07', activity_log: 'Kerja kemarin' }] }),
+            { status: 200 }
+          )
+        }
+        if (u.endsWith('/attendances/with-daily-log')) {
+          postedAuth = auth
+          return new Response(JSON.stringify({ ok: true }), { status: 201 })
+        }
+        return new Response('{}', { status: 404 })
+      })
+    )
+
+    const res = createMockRes()
+    await cronHandler({ headers: { authorization: 'Bearer cron_secret_test' } }, res)
+
+    expect(res.statusCode).toBe(200)
+    expect(res.body.results[0].status).toBe('submitted')
+    expect(res.body.results[0].refreshedToken).toBeUndefined()
+    expect(res.body.results[0].refreshedCookie).toBeUndefined()
+    expect(postedAuth).toBe('Bearer fresh_6h_token')
+
+    expect(patchCalls).toHaveLength(1)
+    expect(patchCalls[0].last_status).toBe('submitted')
+    expect(patchCalls[0].last_error).toBeNull()
+    expect(decryptToken(patchCalls[0].encrypted_token, process.env.CLOUD_ENCRYPTION_KEY)).toBe(
+      'fresh_6h_token'
+    )
+    expect(
+      decryptToken(patchCalls[0].encrypted_refresh_cookie, process.env.CLOUD_ENCRYPTION_KEY)
+    ).toBe('refresh_token=rc_new_rotated')
   })
 })

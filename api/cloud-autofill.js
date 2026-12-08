@@ -4,6 +4,7 @@
  * Identitas pengguna selalu diverifikasi langsung ke API resmi Kemnaker (/users/me).
  */
 
+import { applyCorsHeaders } from './_lib/cors.js'
 import {
   deleteCloudSubscription,
   getCloudSubscription,
@@ -31,13 +32,8 @@ function extractToken(req, body) {
 }
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept')
-
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end()
-  }
+  const cors = applyCorsHeaders(req, res, 'GET, POST, OPTIONS')
+  if (!cors.ok || cors.isPreflight) return
 
   const cfg = getSupabaseConfig()
 
@@ -60,6 +56,7 @@ export default async function handler(req, res) {
       return res.status(200).json({
         configured: true,
         enabled: Boolean(sub?.enabled),
+        hasRefreshCookie: Boolean(sub?.encrypted_refresh_cookie),
         lastStatus: sub?.last_status || '',
         lastRunDate: sub?.last_run_date || '',
         lastError: sub?.last_error || '',
@@ -103,6 +100,7 @@ export default async function handler(req, res) {
       return res.status(200).json({
         configured: true,
         enabled: Boolean(sub?.enabled),
+        hasRefreshCookie: Boolean(sub?.encrypted_refresh_cookie),
         lastStatus: sub?.last_status || '',
         lastRunDate: sub?.last_run_date || '',
         lastError: sub?.last_error || '',
@@ -115,14 +113,22 @@ export default async function handler(req, res) {
       return res.status(200).json({
         configured: true,
         enabled: false,
-        message: 'Auto-Isi Cloud 23:00 WIB dinonaktifkan & token Anda dihapus dari server.'
+        hasRefreshCookie: false,
+        message: 'Auto-Isi Cloud 23:00 WIB dinonaktifkan & seluruh sesi Anda dihapus dari server.'
+      })
+    }
+
+    if (action === 'enable' && body.consentAccepted !== true) {
+      return res.status(400).json({
+        configured: true,
+        error: 'Persetujuan opt-in wajib dicentang sebelum mengaktifkan Auto-Isi Cloud.'
       })
     }
 
     if (action === 'sync') {
       const existing = await getCloudSubscription(verified.portalUserId)
       if (!existing || !existing.enabled) {
-        return res.status(200).json({ configured: true, enabled: false })
+        return res.status(200).json({ configured: true, enabled: false, hasRefreshCookie: false })
       }
     }
 
@@ -130,20 +136,30 @@ export default async function handler(req, res) {
       portalUserId: verified.portalUserId,
       name: verified.name,
       accessToken: verified.cleanToken,
+      refreshCookie:
+        body.refreshCookie === null
+          ? null
+          : typeof body.refreshCookie === 'string' && body.refreshCookie.trim()
+            ? body.refreshCookie.trim()
+            : undefined,
       telegramChatId: body.telegramChatId,
       workDays: body.workDays,
       timezone: body.timezone,
       holidayOverrideDate: body.holidayOverrideDate
     })
 
+    const hasRefreshCookie = Boolean(row.encrypted_refresh_cookie)
     return res.status(200).json({
       configured: true,
       enabled: true,
+      hasRefreshCookie,
       lastStatus: row.last_status || '',
       lastRunDate: row.last_run_date || '',
       lastError: row.last_error || '',
       updatedAt: row.updated_at || '',
-      message: 'Auto-Isi Cloud 23:00 WIB aktif! Server akan mengisi Monev otomatis jika masih kosong.'
+      message: hasRefreshCookie
+        ? 'Auto-Isi Cloud 23:00 WIB & Perpanjangan Sesi Otomatis aktif!'
+        : 'Auto-Isi Cloud 23:00 WIB aktif! Server akan mengisi Monev otomatis jika masih kosong.'
     })
   } catch (err) {
     return res.status(502).json({
