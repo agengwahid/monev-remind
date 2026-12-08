@@ -8,6 +8,7 @@ export const DEFAULT_CLOUD_AUTOFILL_STATE: CloudAutofillState = {
   loading: false,
   enabled: false,
   hasRefreshCookie: false,
+  autoFillTime: '23:00',
   lastStatus: '',
   lastRunDate: '',
   lastError: '',
@@ -33,6 +34,7 @@ interface CloudApiPayload {
   configured?: boolean
   enabled?: boolean
   hasRefreshCookie?: boolean
+  autoFillTime?: string
   lastStatus?: string
   lastRunDate?: string
   lastError?: string
@@ -75,6 +77,7 @@ export async function fetchCloudAutofillStatus(
       loading: false,
       enabled: Boolean(data.enabled),
       hasRefreshCookie: Boolean(data.hasRefreshCookie),
+      autoFillTime: data.autoFillTime || '23:00',
       lastStatus: data.lastStatus || '',
       lastRunDate: data.lastRunDate || '',
       lastError: data.lastError || data.error || '',
@@ -94,6 +97,7 @@ export async function mutateCloudAutofill(
     telegramChatId?: string
     workDays?: ReadonlyArray<number>
     timezone?: TimezoneLabel
+    autoFillTime?: string
     holidayOverrideDate?: string | null
   }
 ): Promise<{
@@ -101,6 +105,7 @@ export async function mutateCloudAutofill(
   configured: boolean
   enabled: boolean
   hasRefreshCookie?: boolean
+  autoFillTime?: string
   lastStatus?: string
   lastRunDate?: string
   message: string
@@ -143,6 +148,7 @@ export async function mutateCloudAutofill(
         telegramChatId: payload.telegramChatId || '',
         workDays: payload.workDays ? [...payload.workDays] : [1, 2, 3, 4, 5],
         timezone: payload.timezone || 'WIB',
+        autoFillTime: payload.autoFillTime || '23:00',
         holidayOverrideDate: payload.holidayOverrideDate || ''
       })
     })
@@ -172,6 +178,7 @@ export async function mutateCloudAutofill(
       configured: Boolean(data.configured),
       enabled: Boolean(data.enabled),
       hasRefreshCookie: Boolean(data.hasRefreshCookie),
+      autoFillTime: data.autoFillTime || payload.autoFillTime || '23:00',
       lastStatus: data.lastStatus || '',
       lastRunDate: data.lastRunDate || '',
       message: data.message || ''

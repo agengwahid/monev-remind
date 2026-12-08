@@ -307,13 +307,17 @@ export function useMagangStore() {
   async function syncCloudPreferences(): Promise<void> {
     if (!isCloudAutofillWebSupported() || !cloudState.value.enabled) return
     if (!profile.value.portalAccessToken) return
-    await mutateCloudAutofill('sync', {
+    const res = await mutateCloudAutofill('sync', {
       accessToken: profile.value.portalAccessToken,
       telegramChatId: profile.value.telegramChatId,
       workDays: schedule.value.workDays,
       timezone: schedule.value.timezone,
+      autoFillTime: schedule.value.autoFillTime || '23:00',
       holidayOverrideDate: todayRecord.value.isHolidayOverride ? todayKey.value : ''
     })
+    if (res.ok && res.autoFillTime) {
+      cloudState.value = { ...cloudState.value, autoFillTime: res.autoFillTime }
+    }
   }
 
   async function toggleCloudAutofill(
@@ -332,6 +336,7 @@ export function useMagangStore() {
       telegramChatId: profile.value.telegramChatId,
       workDays: schedule.value.workDays,
       timezone: schedule.value.timezone,
+      autoFillTime: schedule.value.autoFillTime || '23:00',
       holidayOverrideDate: todayRecord.value.isHolidayOverride ? todayKey.value : ''
     })
 
@@ -343,6 +348,7 @@ export function useMagangStore() {
       hasRefreshCookie: res.ok
         ? Boolean(res.hasRefreshCookie)
         : cloudState.value.hasRefreshCookie,
+      autoFillTime: res.ok && res.autoFillTime ? res.autoFillTime : cloudState.value.autoFillTime,
       lastStatus: res.lastStatus ?? cloudState.value.lastStatus,
       lastRunDate: res.lastRunDate ?? cloudState.value.lastRunDate,
       lastError: res.ok ? '' : res.message,
@@ -752,7 +758,7 @@ export function useMagangStore() {
     }
 
     await syncAlarmsToDevice()
-    if (cloudState.value.enabled && (patch.workDays || patch.timezone)) {
+    if (cloudState.value.enabled && (patch.workDays || patch.timezone || patch.autoFillTime)) {
       syncCloudPreferences().catch(() => {})
     }
   }

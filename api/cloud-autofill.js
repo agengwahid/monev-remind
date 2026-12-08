@@ -57,6 +57,7 @@ export default async function handler(req, res) {
         configured: true,
         enabled: Boolean(sub?.enabled),
         hasRefreshCookie: Boolean(sub?.encrypted_refresh_cookie),
+        autoFillTime: sub?.auto_fill_time || '23:00',
         lastStatus: sub?.last_status || '',
         lastRunDate: sub?.last_run_date || '',
         lastError: sub?.last_error || '',
@@ -101,6 +102,7 @@ export default async function handler(req, res) {
         configured: true,
         enabled: Boolean(sub?.enabled),
         hasRefreshCookie: Boolean(sub?.encrypted_refresh_cookie),
+        autoFillTime: sub?.auto_fill_time || '23:00',
         lastStatus: sub?.last_status || '',
         lastRunDate: sub?.last_run_date || '',
         lastError: sub?.last_error || '',
@@ -145,21 +147,25 @@ export default async function handler(req, res) {
       telegramChatId: body.telegramChatId,
       workDays: body.workDays,
       timezone: body.timezone,
+      autoFillTime: body.autoFillTime,
       holidayOverrideDate: body.holidayOverrideDate
     })
 
     const hasRefreshCookie = Boolean(row.encrypted_refresh_cookie)
+    const savedTime = row.auto_fill_time || '23:00'
+    const savedTz = row.timezone || 'WIB'
     return res.status(200).json({
       configured: true,
       enabled: true,
       hasRefreshCookie,
+      autoFillTime: savedTime,
       lastStatus: row.last_status || '',
       lastRunDate: row.last_run_date || '',
       lastError: row.last_error || '',
       updatedAt: row.updated_at || '',
       message: hasRefreshCookie
-        ? 'Auto-Isi Cloud 23:00 WIB & Perpanjangan Sesi Otomatis aktif!'
-        : 'Auto-Isi Cloud 23:00 WIB aktif! Server akan mengisi Monev otomatis jika masih kosong.'
+        ? `Auto-Isi Cloud ${savedTime} ${savedTz} & Perpanjangan Sesi Otomatis aktif!`
+        : `Auto-Isi Cloud ${savedTime} ${savedTz} aktif! Server akan mengisi Monev otomatis jika masih kosong.`
     })
   } catch (err) {
     return res.status(502).json({

@@ -53,6 +53,7 @@ export interface CloudAutofillState {
   loading: boolean
   enabled: boolean
   hasRefreshCookie: boolean
+  autoFillTime: string
   lastStatus: string
   lastRunDate: string
   lastError: string
