@@ -6,6 +6,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 
 const KEMNAKER_USERS_ME_URL = 'https://monev-api.maganghub.kemnaker.go.id/api/v1/users/me'
+const KEMNAKER_REFRESH_URL = 'https://monev-api.maganghub.kemnaker.go.id/api/v1/auth/refresh'
 const TABLE_NAME = 'cloud_autofill_subscriptions'
 const CIPHER_ALGO = 'aes-256-gcm'
 
@@ -117,6 +118,78 @@ export async function verifyKemnakerToken(accessToken) {
   return { ok: true, portalUserId, name, cleanToken }
 }
 
+export function mergeCookieHeader(existingCookieHeader, setCookieHeaders = []) {
+  const jar = new Map()
+  for (const part of String(existingCookieHeader || '').split(';')) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const eqIdx = trimmed.indexOf('=')
+    if (eqIdx <= 0) continue
+    jar.set(trimmed.slice(0, eqIdx).trim(), trimmed.slice(eqIdx + 1).trim())
+  }
+
+  for (const setCookie of setCookieHeaders) {
+    const firstPart = String(setCookie || '').split(';')[0]?.trim() || ''
+    const eqIdx = firstPart.indexOf('=')
+    if (eqIdx <= 0) continue
+    const name = firstPart.slice(0, eqIdx).trim()
+    const val = firstPart.slice(eqIdx + 1).trim()
+    if (name) {
+      jar.set(name, val)
+    }
+  }
+
+  return Array.from(jar.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ')
+}
+
+export async function refreshKemnakerSession(cookieHeader) {
+  const cleanCookie = String(cookieHeader || '').trim()
+  if (!cleanCookie) {
+    return { ok: false, status: 401, error: 'Refresh cookie kosong.' }
+  }
+
+  const res = await fetch(KEMNAKER_REFRESH_URL, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      Cookie: cleanCookie,
+      Origin: 'https://monev.maganghub.kemnaker.go.id',
+      Referer: 'https://monev.maganghub.kemnaker.go.id/'
+    }
+  })
+
+  const setCookies =
+    typeof res.headers?.getSetCookie === 'function'
+      ? res.headers.getSetCookie()
+      : res.headers?.get?.('set-cookie')
+        ? [res.headers.get('set-cookie')]
+        : []
+  const mergedCookieHeader = mergeCookieHeader(cleanCookie, setCookies)
+
+  if (res.status === 401 || res.status === 403) {
+    return { ok: false, status: res.status, error: 'Refresh cookie Kemnaker sudah habis.' }
+  }
+
+  if (!res.ok) {
+    return { ok: false, status: res.status, error: `Refresh gagal (HTTP ${res.status}).` }
+  }
+
+  const json = await res.json().catch(() => ({}))
+  const newToken = String(json?.access_token || json?.data?.access_token || '').trim()
+  if (!newToken) {
+    return { ok: false, status: 401, error: 'Server Kemnaker tidak mengembalikan access_token baru.' }
+  }
+
+  return {
+    ok: true,
+    status: res.status,
+    accessToken: newToken,
+    mergedCookieHeader
+  }
+}
+
 async function supabaseRest(pathWithQuery, options = {}) {
   const cfg = getSupabaseConfig()
   if (!cfg.url || !cfg.secretKey) {
@@ -132,7 +205,7 @@ async function supabaseRest(pathWithQuery, options = {}) {
 
 export async function getCloudSubscription(portalUserId) {
   const res = await supabaseRest(
-    `${TABLE_NAME}?portal_user_id=eq.${encodeURIComponent(portalUserId)}&select=portal_user_id,participant_name,telegram_chat_id,work_days,timezone,holiday_override_date,enabled,last_status,last_run_date,last_error,updated_at`
+    `${TABLE_NAME}?portal_user_id=eq.${encodeURIComponent(portalUserId)}&select=portal_user_id,participant_name,encrypted_refresh_cookie,telegram_chat_id,work_days,timezone,holiday_override_date,enabled,last_status,last_run_date,last_error,updated_at`
   )
   if (!res.ok) {
     const text = await res.text().catch(() => '')
@@ -167,6 +240,15 @@ export async function upsertCloudSubscription(input) {
     last_error: null
   }
 
+  if (typeof input.refreshCookie === 'string' && input.refreshCookie.trim()) {
+    record.encrypted_refresh_cookie = encryptToken(
+      input.refreshCookie.trim().slice(0, 4096),
+      cfg.encryptionSecret
+    )
+  } else if (input.refreshCookie === null) {
+    record.encrypted_refresh_cookie = null
+  }
+
   const res = await supabaseRest(`${TABLE_NAME}?on_conflict=portal_user_id`, {
     method: 'POST',
     headers: {
@@ -196,7 +278,7 @@ export async function deleteCloudSubscription(portalUserId) {
 
 export async function listActiveCloudSubscriptions() {
   const res = await supabaseRest(
-    `${TABLE_NAME}?enabled=eq.true&select=portal_user_id,participant_name,encrypted_token,telegram_chat_id,work_days,timezone,holiday_override_date,last_status,last_run_date`
+    `${TABLE_NAME}?enabled=eq.true&select=portal_user_id,participant_name,encrypted_token,encrypted_refresh_cookie,telegram_chat_id,work_days,timezone,holiday_override_date,last_status,last_run_date`
   )
   if (!res.ok) {
     const text = await res.text().catch(() => '')

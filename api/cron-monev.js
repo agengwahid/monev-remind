@@ -6,8 +6,10 @@
 
 import {
   decryptToken,
+  encryptToken,
   getSupabaseConfig,
   listActiveCloudSubscriptions,
+  refreshKemnakerSession,
   updateCloudSubscriptionRunStatus
 } from './_lib/supabaseCloud.js'
 
@@ -121,15 +123,32 @@ async function processAccount(acc, todayKey, wibWeekday, globalBotToken) {
     return { name, status: 'off_day', note: 'Bukan hari kerja aktif di jadwal peserta' }
   }
 
-  const headers = {
+  let activeToken = token
+  let refreshedToken = ''
+  let refreshedCookie = ''
+
+  const buildHeaders = (bearerToken) => ({
     Accept: 'application/json',
-    Authorization: `Bearer ${token}`,
+    Authorization: `Bearer ${bearerToken}`,
     Origin: 'https://monev.maganghub.kemnaker.go.id',
     Referer: 'https://monev.maganghub.kemnaker.go.id/'
-  }
+  })
 
   try {
-    const homeRes = await fetch(`${KEMNAKER_API_BASE}/users/me/home`, { headers })
+    let headers = buildHeaders(activeToken)
+    let homeRes = await fetch(`${KEMNAKER_API_BASE}/users/me/home`, { headers })
+
+    if ((homeRes.status === 401 || homeRes.status === 403) && acc.refreshCookie) {
+      const refreshed = await refreshKemnakerSession(acc.refreshCookie)
+      if (refreshed.ok && refreshed.accessToken) {
+        activeToken = refreshed.accessToken
+        refreshedToken = refreshed.accessToken
+        refreshedCookie = refreshed.mergedCookieHeader || acc.refreshCookie
+        headers = buildHeaders(activeToken)
+        homeRes = await fetch(`${KEMNAKER_API_BASE}/users/me/home`, { headers })
+      }
+    }
+
     if (homeRes.status === 401 || homeRes.status === 403) {
       await sendTelegramAlert(
         globalBotToken,
@@ -144,7 +163,9 @@ async function processAccount(acc, todayKey, wibWeekday, globalBotToken) {
         name,
         status: 'error',
         httpStatus: homeRes.status,
-        note: 'Gagal mengecek status portal Kemnaker'
+        note: 'Gagal mengecek status portal Kemnaker',
+        refreshedToken,
+        refreshedCookie
       }
     }
 
@@ -152,11 +173,23 @@ async function processAccount(acc, todayKey, wibWeekday, globalBotToken) {
     const homeData = homeJson.data || homeJson
 
     if (homeData.has_attendance) {
-      return { name, status: 'already_filled', note: 'Sudah diisi sebelumnya' }
+      return {
+        name,
+        status: 'already_filled',
+        note: 'Sudah diisi sebelumnya',
+        refreshedToken,
+        refreshedCookie
+      }
     }
 
     if (homeData.is_scheduled_off_day || homeData.is_holiday) {
-      return { name, status: 'off_day', note: 'Hari libur / tidak ada jadwal' }
+      return {
+        name,
+        status: 'off_day',
+        note: 'Hari libur / tidak ada jadwal',
+        refreshedToken,
+        refreshedCookie
+      }
     }
 
     const userRes = await fetch(`${KEMNAKER_API_BASE}/users/me`, { headers })
@@ -189,7 +222,9 @@ async function processAccount(acc, todayKey, wibWeekday, globalBotToken) {
         name,
         status: 'submitted',
         date: todayKey,
-        copiedFromDate: draft?.date?.slice(0, 10) || 'default'
+        copiedFromDate: draft?.date?.slice(0, 10) || 'default',
+        refreshedToken,
+        refreshedCookie
       }
     }
 
@@ -199,7 +234,14 @@ async function processAccount(acc, todayKey, wibWeekday, globalBotToken) {
       chatId,
       `❌ <b>Auto-Monev 23:00 Gagal (${name})</b>\nServer Kemnaker merespons status ${postRes.status}.`
     )
-    return { name, status: 'error', httpStatus: postRes.status, error: postErr }
+    return {
+      name,
+      status: 'error',
+      httpStatus: postRes.status,
+      error: postErr,
+      refreshedToken,
+      refreshedCookie
+    }
   } catch (err) {
     return { name, status: 'error', error: err instanceof Error ? err.message : String(err) }
   }
@@ -275,6 +317,9 @@ export default async function handler(req, res) {
           const plainToken = decryptToken(row.encrypted_token, supabaseCfg.encryptionSecret)
             .replace(/^Bearer\s+/i, '')
             .trim()
+          const plainRefreshCookie = row.encrypted_refresh_cookie
+            ? decryptToken(row.encrypted_refresh_cookie, supabaseCfg.encryptionSecret).trim()
+            : ''
           if (!plainToken || seenTokens.has(plainToken)) continue
           seenTokens.add(plainToken)
           accounts.push({
@@ -282,6 +327,7 @@ export default async function handler(req, res) {
             portalUserId: row.portal_user_id,
             name: row.participant_name || 'Peserta PWA',
             token: plainToken,
+            refreshCookie: plainRefreshCookie || undefined,
             telegramChatId: row.telegram_chat_id || undefined,
             workDays: Array.isArray(row.work_days) ? row.work_days : undefined,
             holidayOverrideDate: row.holiday_override_date || undefined
@@ -325,14 +371,29 @@ export default async function handler(req, res) {
         const result = await processAccount(acc, todayKey, wibWeekday, globalBotToken)
         if (acc.source === 'supabase' && acc.portalUserId) {
           const isFailure = result.status === 'error' || result.status === 'session_expired'
-          await updateCloudSubscriptionRunStatus(acc.portalUserId, {
+          const patch = {
             last_status: result.status,
             last_run_date: todayKey,
             last_error: isFailure ? result.error || result.note || 'Gagal diproses' : null,
             ...(result.status === 'session_expired' ? { enabled: false } : {})
-          })
+          }
+          if (result.refreshedToken) {
+            patch.encrypted_token = encryptToken(
+              result.refreshedToken,
+              supabaseCfg.encryptionSecret
+            )
+          }
+          if (result.refreshedCookie) {
+            patch.encrypted_refresh_cookie = encryptToken(
+              result.refreshedCookie,
+              supabaseCfg.encryptionSecret
+            )
+          }
+          await updateCloudSubscriptionRunStatus(acc.portalUserId, patch)
         }
-        return result
+        // Never leak rotated tokens/cookies in HTTP response
+        const { refreshedToken: _rt, refreshedCookie: _rc, ...safeResult } = result
+        return safeResult
       })
     )
     processed.push(...batchResults)

@@ -28,6 +28,7 @@
     "activeTab",
     "scripting",
     "sidePanel",
+    "cookies",
     "declarativeNetRequest"
   ],
   "host_permissions": [

@@ -134,8 +134,15 @@ async function handleTestAlarm() {
   showToast('Alarm pengingat Monev dipicu!')
 }
 
-async function handleToggleCloudAutofill(enabled: boolean) {
-  const res = await store.toggleCloudAutofill(enabled)
+async function handleToggleCloudAutofill(payload: {
+  enabled: boolean
+  consentAccepted?: boolean
+  refreshCookie?: string | null
+}) {
+  const res = await store.toggleCloudAutofill(payload.enabled, {
+    consentAccepted: payload.consentAccepted,
+    refreshCookie: payload.refreshCookie
+  })
   if (res.message) {
     showToast(res.message)
   }

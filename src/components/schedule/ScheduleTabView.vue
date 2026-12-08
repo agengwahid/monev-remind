@@ -35,7 +35,13 @@ interface Emits {
   toggleHolidayToday: []
   testAlarm: []
   updateProfile: [patch: Partial<InternProfile>]
-  toggleCloudAutofill: [enabled: boolean]
+  toggleCloudAutofill: [
+    payload: {
+      enabled: boolean
+      consentAccepted?: boolean
+      refreshCookie?: string | null
+    }
+  ]
   checkUpdate: []
 }
 
@@ -59,6 +65,9 @@ const autoFillTime = shallowRef(props.schedule.autoFillTime || '23:00')
 const botToken = shallowRef(props.profile.telegramBotToken)
 const chatId = shallowRef(props.profile.telegramChatId)
 const telegramSavedMsg = shallowRef('')
+const cloudConsentAccepted = shallowRef(false)
+const refreshCookieInput = shallowRef('')
+const showRefreshCookieHelp = shallowRef(false)
 const isNative = isNativePlatform()
 const devicePerms = shallowRef<DeviceAlarmPermissions>({
   canScheduleExactAlarms: true,
@@ -154,6 +163,40 @@ function formatCloudStatusLabel(status?: string): string {
     default:
       return status || 'Menunggu jadwal'
   }
+}
+
+function handleCloudToggleClick() {
+  const currentlyEnabled = Boolean(props.cloudState?.enabled)
+  if (currentlyEnabled) {
+    emit('toggleCloudAutofill', { enabled: false })
+    refreshCookieInput.value = ''
+    return
+  }
+  if (!cloudConsentAccepted.value) return
+  emit('toggleCloudAutofill', {
+    enabled: true,
+    consentAccepted: true,
+    refreshCookie: refreshCookieInput.value.trim() || undefined
+  })
+  refreshCookieInput.value = ''
+}
+
+function handleSaveRefreshCookie() {
+  if (!refreshCookieInput.value.trim()) return
+  emit('toggleCloudAutofill', {
+    enabled: true,
+    consentAccepted: true,
+    refreshCookie: refreshCookieInput.value.trim()
+  })
+  refreshCookieInput.value = ''
+}
+
+function handleClearRefreshCookie() {
+  emit('toggleCloudAutofill', {
+    enabled: true,
+    consentAccepted: true,
+    refreshCookie: null
+  })
 }
 </script>
 
@@ -360,6 +403,17 @@ function formatCloudStatusLabel(status?: string): string {
             >
               {{ cloudState.enabled ? 'Aktif di Server' : 'Nonaktif' }}
             </span>
+            <span
+              v-if="cloudState.enabled"
+              class="text-[10px] font-semibold px-2 py-0.5 rounded-full"
+              :class="
+                cloudState.hasRefreshCookie
+                  ? 'bg-primary/15 text-primary'
+                  : 'bg-surface-container text-on-surface-variant'
+              "
+            >
+              {{ cloudState.hasRefreshCookie ? 'Auto-Refresh > 6 Jam' : 'Sesi 6 Jam' }}
+            </span>
           </div>
           <p class="font-body-sm text-body-sm text-on-surface-variant mt-1">
             Khusus pengguna PWA / iPhone: server tetap mengisi Monev otomatis pukul 23:00 WIB meski HP terkunci atau browser ditutup.
@@ -369,16 +423,89 @@ function formatCloudStatusLabel(status?: string): string {
           type="button"
           role="switch"
           :aria-checked="cloudState.enabled"
-          :disabled="cloudState.loading"
-          class="relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-60"
+          :disabled="cloudState.loading || (!cloudState.enabled && !cloudConsentAccepted)"
+          class="relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           :class="cloudState.enabled ? 'bg-secondary' : 'bg-outline-variant'"
-          @click="emit('toggleCloudAutofill', !cloudState.enabled)"
+          @click="handleCloudToggleClick"
         >
           <span
             class="pointer-events-none inline-block h-5 w-5 transform rounded-full bg-surface shadow transition mt-0.5 ml-0.5"
             :class="cloudState.enabled ? 'translate-x-5' : 'translate-x-0'"
           />
         </button>
+      </div>
+
+      <!-- Opt-in consent checkbox (required before enabling) -->
+      <label
+        v-if="!cloudState.enabled"
+        class="flex items-start gap-2.5 bg-surface-container-low rounded-lg p-2.5 cursor-pointer"
+      >
+        <input
+          v-model="cloudConsentAccepted"
+          type="checkbox"
+          class="mt-0.5 h-4 w-4 rounded accent-secondary flex-shrink-0"
+        />
+        <span class="font-body-sm text-[12px] text-on-surface-variant leading-relaxed">
+          Saya setuju sesi MagangHub (token &amp; refresh cookie opsional) disimpan terenkripsi <strong>AES-256</strong> di server khusus untuk perpanjangan sesi &amp; Auto-Isi Cloud 23:00 WIB, dan saya bisa menghapusnya kapan saja.
+        </span>
+      </label>
+
+      <!-- Optional Refresh Cookie section for > 6-hour automatic session refresh -->
+      <div class="bg-surface-container-low rounded-lg p-2.5 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-label-sm text-label-sm text-on-surface font-semibold">
+            Perpanjang Sesi &gt; 6 Jam (Opsional)
+          </span>
+          <button
+            type="button"
+            class="text-secondary font-label-sm text-[11px] hover:underline"
+            @click="showRefreshCookieHelp = !showRefreshCookieHelp"
+          >
+            {{ showRefreshCookieHelp ? 'Tutup Cara' : 'Cara Ambil Cookie' }}
+          </button>
+        </div>
+
+        <p
+          v-if="showRefreshCookieHelp"
+          class="font-body-sm text-[11px] text-on-surface-variant leading-relaxed bg-surface-container-lowest rounded-md p-2"
+        >
+          Di tab <code>monev.maganghub.kemnaker.go.id</code>, buka DevTools → <strong>Network</strong> → refresh halaman → klik request ke <code>monev-api.maganghub.kemnaker.go.id</code> → salin isi header <strong>Cookie</strong> di bagian <em>Request Headers</em>, lalu tempel di bawah.
+        </p>
+
+        <div class="flex gap-2">
+          <input
+            v-model="refreshCookieInput"
+            type="password"
+            placeholder="Tempel Refresh Cookie (opsional, untuk auto-refresh)..."
+            class="flex-1 min-w-0 bg-surface-container-lowest rounded-lg px-2.5 py-2 font-body-sm text-[12px] text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-secondary/40"
+          />
+          <button
+            v-if="cloudState.enabled"
+            type="button"
+            class="px-3 py-2 rounded-lg bg-primary text-on-primary font-label-sm text-[11px] flex-shrink-0 disabled:opacity-50"
+            :disabled="cloudState.loading || !refreshCookieInput.trim()"
+            @click="handleSaveRefreshCookie"
+          >
+            Simpan
+          </button>
+        </div>
+
+        <div
+          v-if="cloudState.enabled && cloudState.hasRefreshCookie"
+          class="flex items-center justify-between gap-2 pt-0.5"
+        >
+          <span class="font-body-sm text-[11px] text-secondary">
+            Refresh Cookie terenkripsi tersimpan di server.
+          </span>
+          <button
+            type="button"
+            class="text-error font-label-sm text-[11px] hover:underline"
+            :disabled="cloudState.loading"
+            @click="handleClearRefreshCookie"
+          >
+            Hapus Cookie
+          </button>
+        </div>
       </div>
 
       <div
@@ -397,7 +524,7 @@ function formatCloudStatusLabel(status?: string): string {
       </p>
 
       <p class="font-body-sm text-[11px] text-outline leading-relaxed">
-        Catatan sesi: token MagangHub berlaku <strong>6 jam</strong> — agar Auto-Isi Cloud 23:00 WIB berjalan mulus, perbarui token setelah pukul 18:00 WIB. Privasi: token dienkripsi AES-256 di server dan otomatis dihapus saat fitur dimatikan atau Anda keluar.
+        Tanpa Refresh Cookie, token MagangHub berlaku <strong>6 jam</strong> (perbarui setelah pukul 18:00 WIB). Dengan Refresh Cookie, server otomatis memperpanjang sesi saat Cron 23:00 WIB berjalan.
       </p>
     </div>
 

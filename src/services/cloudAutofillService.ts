@@ -7,6 +7,7 @@ export const DEFAULT_CLOUD_AUTOFILL_STATE: CloudAutofillState = {
   configured: false,
   loading: false,
   enabled: false,
+  hasRefreshCookie: false,
   lastStatus: '',
   lastRunDate: '',
   lastError: '',
@@ -31,6 +32,7 @@ function getCloudApiEndpoint(): string {
 interface CloudApiPayload {
   configured?: boolean
   enabled?: boolean
+  hasRefreshCookie?: boolean
   lastStatus?: string
   lastRunDate?: string
   lastError?: string
@@ -72,6 +74,7 @@ export async function fetchCloudAutofillStatus(
       configured: true,
       loading: false,
       enabled: Boolean(data.enabled),
+      hasRefreshCookie: Boolean(data.hasRefreshCookie),
       lastStatus: data.lastStatus || '',
       lastRunDate: data.lastRunDate || '',
       lastError: data.lastError || data.error || '',
@@ -86,6 +89,8 @@ export async function mutateCloudAutofill(
   action: 'enable' | 'disable' | 'sync',
   payload: {
     accessToken?: string
+    refreshCookie?: string | null
+    consentAccepted?: boolean
     telegramChatId?: string
     workDays?: ReadonlyArray<number>
     timezone?: TimezoneLabel
@@ -95,6 +100,7 @@ export async function mutateCloudAutofill(
   ok: boolean
   configured: boolean
   enabled: boolean
+  hasRefreshCookie?: boolean
   lastStatus?: string
   lastRunDate?: string
   message: string
@@ -128,6 +134,12 @@ export async function mutateCloudAutofill(
       body: JSON.stringify({
         action,
         accessToken: clean,
+        ...(payload.refreshCookie !== undefined
+          ? { refreshCookie: payload.refreshCookie }
+          : {}),
+        ...(payload.consentAccepted !== undefined
+          ? { consentAccepted: payload.consentAccepted }
+          : {}),
         telegramChatId: payload.telegramChatId || '',
         workDays: payload.workDays ? [...payload.workDays] : [1, 2, 3, 4, 5],
         timezone: payload.timezone || 'WIB',
@@ -159,6 +171,7 @@ export async function mutateCloudAutofill(
       ok: true,
       configured: Boolean(data.configured),
       enabled: Boolean(data.enabled),
+      hasRefreshCookie: Boolean(data.hasRefreshCookie),
       lastStatus: data.lastStatus || '',
       lastRunDate: data.lastRunDate || '',
       message: data.message || ''
