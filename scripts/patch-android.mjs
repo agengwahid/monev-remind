@@ -2144,9 +2144,9 @@ if (existsSync(appGradlePath)) {
     signingConfigs {
         release {
             storeFile file('release.keystore')
-            storePassword 'monevmaganghub'
-            keyAlias 'maganghub'
-            keyPassword 'monevmaganghub'
+            storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: 'monevmaganghub'
+            keyAlias System.getenv('ANDROID_KEY_ALIAS') ?: 'maganghub'
+            keyPassword System.getenv('ANDROID_KEY_PASSWORD') ?: 'monevmaganghub'
         }
     }
     buildTypes {

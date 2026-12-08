@@ -5,6 +5,7 @@
  */
 
 import { applyCorsHeaders } from './_lib/cors.js'
+import { applyRateLimit } from './_lib/rateLimit.js'
 import {
   deleteCloudSubscription,
   getCloudSubscription,
@@ -34,6 +35,7 @@ function extractToken(req, body) {
 export default async function handler(req, res) {
   const cors = applyCorsHeaders(req, res, 'GET, POST, OPTIONS')
   if (!cors.ok || cors.isPreflight) return
+  if (!applyRateLimit(req, res, { scope: 'cloud-autofill', limit: 30, windowMs: 60_000 })) return
 
   const cfg = getSupabaseConfig()
 

@@ -4,6 +4,7 @@
  * Menggabungkan akun statis di Environment Variables + peserta opt-in di database Supabase.
  */
 
+import { timingSafeEqual } from 'node:crypto'
 import {
   decryptToken,
   encryptToken,
@@ -12,6 +13,22 @@ import {
   refreshKemnakerSession,
   updateCloudSubscriptionRunStatus
 } from './_lib/supabaseCloud.js'
+
+function isValidBearerSecret(authHeader, secret) {
+  const expected = `Bearer ${secret}`
+  const provided = String(authHeader || '')
+  const expectedBuf = Buffer.from(expected, 'utf8')
+  const providedBuf = Buffer.from(provided, 'utf8')
+  if (expectedBuf.length !== providedBuf.length) return false
+  return timingSafeEqual(expectedBuf, providedBuf)
+}
+
+function escapeHtml(text) {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
 
 const KEMNAKER_API_BASE = 'https://monev-api.maganghub.kemnaker.go.id/api/v1'
 const MONEV_MIN_CHARS = 100
@@ -145,7 +162,8 @@ async function sendTelegramAlert(botToken, chatId, message) {
 async function processAccount(acc, todayKey, weekday, globalBotToken) {
   const token = (acc.token || '').replace(/^Bearer\s+/i, '').trim()
   const name = acc.name || 'Peserta'
-  const timeLabel = `${acc.autoFillTime || '23:00'} ${acc.timezone || 'WIB'}`
+  const safeName = escapeHtml(name)
+  const timeLabel = escapeHtml(`${acc.autoFillTime || '23:00'} ${acc.timezone || 'WIB'}`)
   const chatId = acc.telegramChatId || process.env.TELEGRAM_CHAT_ID
 
   if (!token) {
@@ -190,7 +208,7 @@ async function processAccount(acc, todayKey, weekday, globalBotToken) {
       await sendTelegramAlert(
         globalBotToken,
         chatId,
-        `⚠️ <b>Auto-Monev ${timeLabel} Gagal untuk ${name}</b>\nSesi MagangHub Anda berakhir. Silakan login ulang di aplikasi/PWA dan aktifkan kembali Auto-Isi Cloud.`
+        `⚠️ <b>Auto-Monev ${timeLabel} Gagal untuk ${safeName}</b>\nSesi MagangHub Anda berakhir. Silakan login ulang di aplikasi/PWA dan aktifkan kembali Auto-Isi Cloud.`
       )
       return { name, status: 'session_expired', note: 'Sesi MagangHub habis' }
     }
@@ -253,7 +271,7 @@ async function processAccount(acc, todayKey, weekday, globalBotToken) {
       await sendTelegramAlert(
         globalBotToken,
         chatId,
-        `✅ <b>Auto-Monev ${timeLabel} Berhasil (${name})</b>\nAbsensi tanggal ${todayKey} telah berhasil diisi otomatis ke portal MagangHub Kemnaker.`
+        `✅ <b>Auto-Monev ${timeLabel} Berhasil (${safeName})</b>\nAbsensi tanggal ${todayKey} telah berhasil diisi otomatis ke portal MagangHub Kemnaker.`
       )
       return {
         name,
@@ -269,7 +287,7 @@ async function processAccount(acc, todayKey, weekday, globalBotToken) {
     await sendTelegramAlert(
       globalBotToken,
       chatId,
-      `❌ <b>Auto-Monev ${timeLabel} Gagal (${name})</b>\nServer Kemnaker merespons status ${postRes.status}.`
+      `❌ <b>Auto-Monev ${timeLabel} Gagal (${safeName})</b>\nServer Kemnaker merespons status ${postRes.status}.`
     )
     return {
       name,
@@ -291,7 +309,7 @@ export default async function handler(req, res) {
       error: 'CRON_SECRET belum diatur di Vercel Environment Variables.'
     })
   }
-  if (cronSecret && req.headers.authorization !== `Bearer ${cronSecret}`) {
+  if (cronSecret && !isValidBearerSecret(req.headers.authorization, cronSecret)) {
     return res.status(401).json({ error: 'Unauthorized: Invalid CRON_SECRET' })
   }
 
