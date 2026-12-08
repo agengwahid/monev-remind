@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { applyRateLimit, resetRateLimitBuckets } from '../api/_lib/rateLimit.js'
 import {
   buildSupabaseHeaders,
   decryptToken,
@@ -555,5 +556,20 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
     expect(res.body.totalAccounts).toBe(1)
     expect(res.body.results[0].name).toBe('User 17:00')
     expect(calledTokens).toEqual(['Bearer tok_1700'])
+  })
+
+  it('enforces sliding-window rate limit and returns HTTP 429 with Retry-After', () => {
+    resetRateLimitBuckets()
+    const req = { headers: { 'x-forwarded-for': '203.0.113.10' } }
+
+    const r1 = createMockRes()
+    const r2 = createMockRes()
+    const r3 = createMockRes()
+
+    expect(applyRateLimit(req, r1, { scope: 'test', limit: 2, windowMs: 60_000, enforceInTest: true })).toBe(true)
+    expect(applyRateLimit(req, r2, { scope: 'test', limit: 2, windowMs: 60_000, enforceInTest: true })).toBe(true)
+    expect(applyRateLimit(req, r3, { scope: 'test', limit: 2, windowMs: 60_000, enforceInTest: true })).toBe(false)
+    expect(r3.statusCode).toBe(429)
+    expect(Number(r3.headers['Retry-After'])).toBeGreaterThanOrEqual(1)
   })
 })

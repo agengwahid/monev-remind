@@ -4,6 +4,7 @@
  */
 
 import { applyCorsHeaders } from './_lib/cors.js'
+import { applyRateLimit } from './_lib/rateLimit.js'
 
 const KEMNAKER_API_ORIGIN = 'https://monev-api.maganghub.kemnaker.go.id'
 const KEMNAKER_API_BASE = `${KEMNAKER_API_ORIGIN}/api/v1`
@@ -22,6 +23,7 @@ function isAllowedKemnakerPath(cleanPath) {
 export default async function handler(req, res) {
   const cors = applyCorsHeaders(req, res, 'GET, POST, OPTIONS')
   if (!cors.ok || cors.isPreflight) return
+  if (!applyRateLimit(req, res, { scope: 'monev-proxy', limit: 120, windowMs: 60_000 })) return
 
   if (!['GET', 'POST'].includes(req.method)) {
     return res.status(405).json({ error: 'Method Not Allowed' })
