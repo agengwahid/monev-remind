@@ -50,6 +50,7 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
 
   afterEach(() => {
     process.env = { ...originalEnv }
+    vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 
@@ -144,7 +145,8 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
           refreshCookie: 'refresh_token=cookie_secret_v1',
           telegramChatId: '112233',
           workDays: [1, 2, 3, 4, 5],
-          timezone: 'WIB'
+          timezone: 'WIB',
+          autoFillTime: '17:00'
         }
       },
       enableRes
@@ -153,12 +155,14 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
     expect(enableRes.statusCode).toBe(200)
     expect(enableRes.body.enabled).toBe(true)
     expect(enableRes.body.hasRefreshCookie).toBe(true)
+    expect(enableRes.body.autoFillTime).toBe('17:00')
 
     const upsertCall = requests.find((r) => r.method === 'POST')
     expect(upsertCall).toBeTruthy()
     const stored = JSON.parse(upsertCall.body)
     expect(stored.portal_user_id).toBe('usr-99')
     expect(stored.participant_name).toBe('Budi Santoso')
+    expect(stored.auto_fill_time).toBe('17:00')
     expect(stored.encrypted_token).not.toContain('kemnaker_tok_abc')
     expect(stored.encrypted_refresh_cookie).not.toContain('cookie_secret_v1')
     expect(decryptToken(stored.encrypted_token, process.env.CLOUD_ENCRYPTION_KEY)).toBe(
@@ -209,6 +213,8 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
   })
 
   it('processes active Supabase subscriptions in cron-monev and disables expired sessions', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-08T16:05:00Z')) // 23:05 WIB
     const validEncrypted = encryptToken('valid_user_token', process.env.CLOUD_ENCRYPTION_KEY)
     const expiredEncrypted = encryptToken('expired_user_token', process.env.CLOUD_ENCRYPTION_KEY)
     const patchCalls = []
@@ -292,6 +298,8 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
   })
 
   it('clears last_error for off_day/already_filled and requires CRON_SECRET on Vercel', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-08T16:05:00Z')) // 23:05 WIB
     process.env.VERCEL = '1'
     delete process.env.CRON_SECRET
 
@@ -398,6 +406,8 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
   })
 
   it('auto-refreshes expired 6h access token using encrypted refresh cookie during cron run', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-08T16:05:00Z')) // 23:05 WIB
     const oldTokenEnc = encryptToken('expired_6h_token', process.env.CLOUD_ENCRYPTION_KEY)
     const oldCookieEnc = encryptToken('refresh_token=rc_old', process.env.CLOUD_ENCRYPTION_KEY)
     const patchCalls = []
@@ -484,5 +494,66 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
     expect(
       decryptToken(patchCalls[0].encrypted_refresh_cookie, process.env.CLOUD_ENCRYPTION_KEY)
     ).toBe('refresh_token=rc_new_rotated')
+  })
+
+  it('respects per-user auto_fill_time and skips users whose scheduled time has not arrived', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-08T10:05:00Z')) // 17:05 WIB
+
+    const tok17 = encryptToken('tok_1700', process.env.CLOUD_ENCRYPTION_KEY)
+    const tok23 = encryptToken('tok_2300', process.env.CLOUD_ENCRYPTION_KEY)
+    const calledTokens = []
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init = {}) => {
+        const u = String(url)
+        if (u.includes('/rest/v1/cloud_autofill_subscriptions') && (!init.method || init.method === 'GET')) {
+          return new Response(
+            JSON.stringify([
+              {
+                portal_user_id: 'u_17',
+                participant_name: 'User 17:00',
+                encrypted_token: tok17,
+                work_days: [1, 2, 3, 4, 5, 6, 7],
+                timezone: 'WIB',
+                auto_fill_time: '17:00',
+                holiday_override_date: null
+              },
+              {
+                portal_user_id: 'u_23',
+                participant_name: 'User 23:00',
+                encrypted_token: tok23,
+                work_days: [1, 2, 3, 4, 5, 6, 7],
+                timezone: 'WIB',
+                auto_fill_time: '23:00',
+                holiday_override_date: null
+              }
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+        if (u.includes('/rest/v1/cloud_autofill_subscriptions') && init.method === 'PATCH') {
+          return new Response(null, { status: 204 })
+        }
+        if (u.endsWith('/users/me/home')) {
+          calledTokens.push(init.headers?.Authorization)
+          return new Response(
+            JSON.stringify({ data: { has_attendance: true, is_holiday: false } }),
+            { status: 200 }
+          )
+        }
+        return new Response('{}', { status: 404 })
+      })
+    )
+
+    const res = createMockRes()
+    await cronHandler({ headers: { authorization: 'Bearer cron_secret_test' } }, res)
+
+    expect(res.statusCode).toBe(200)
+    expect(res.body.skippedNotDue).toBe(1)
+    expect(res.body.totalAccounts).toBe(1)
+    expect(res.body.results[0].name).toBe('User 17:00')
+    expect(calledTokens).toEqual(['Bearer tok_1700'])
   })
 })

@@ -11,6 +11,7 @@ create table if not exists public.cloud_autofill_subscriptions (
   telegram_chat_id text,
   work_days integer[] not null default '{1,2,3,4,5}',
   timezone text not null default 'WIB',
+  auto_fill_time text not null default '23:00',
   holiday_override_date text,
   enabled boolean not null default true,
   last_status text,
@@ -23,6 +24,8 @@ create table if not exists public.cloud_autofill_subscriptions (
 -- Migrasi aman jika tabel sudah dibuat sebelumnya
 alter table public.cloud_autofill_subscriptions
   add column if not exists encrypted_refresh_cookie text;
+alter table public.cloud_autofill_subscriptions
+  add column if not exists auto_fill_time text not null default '23:00';
 
 -- Index parsial agar Cron 23:00 WIB hanya memindai peserta yang aktif
 create index if not exists idx_cloud_autofill_enabled

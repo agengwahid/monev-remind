@@ -205,7 +205,7 @@ async function supabaseRest(pathWithQuery, options = {}) {
 
 export async function getCloudSubscription(portalUserId) {
   const res = await supabaseRest(
-    `${TABLE_NAME}?portal_user_id=eq.${encodeURIComponent(portalUserId)}&select=portal_user_id,participant_name,encrypted_refresh_cookie,telegram_chat_id,work_days,timezone,holiday_override_date,enabled,last_status,last_run_date,last_error,updated_at`
+    `${TABLE_NAME}?portal_user_id=eq.${encodeURIComponent(portalUserId)}&select=portal_user_id,participant_name,encrypted_refresh_cookie,telegram_chat_id,work_days,timezone,auto_fill_time,holiday_override_date,enabled,last_status,last_run_date,last_error,updated_at`
   )
   if (!res.ok) {
     const text = await res.text().catch(() => '')
@@ -225,6 +225,10 @@ export async function upsertCloudSubscription(input) {
     ? String(input.telegramChatId).trim().slice(0, 64)
     : null
 
+  const rawTime = String(input.autoFillTime || '23:00').trim()
+  const timeMatch = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(rawTime)
+  const cleanAutoFillTime = timeMatch ? `${timeMatch[1]}:${timeMatch[2]}` : '23:00'
+
   const record = {
     portal_user_id: input.portalUserId,
     participant_name: String(input.name || 'Peserta').slice(0, 120),
@@ -235,6 +239,7 @@ export async function upsertCloudSubscription(input) {
         ? input.workDays.map(Number).filter((n) => n >= 1 && n <= 7)
         : [1, 2, 3, 4, 5],
     timezone: ['WIB', 'WITA', 'WIT'].includes(input.timezone) ? input.timezone : 'WIB',
+    auto_fill_time: cleanAutoFillTime,
     holiday_override_date: cleanHoliday,
     enabled: true,
     last_error: null
@@ -278,7 +283,7 @@ export async function deleteCloudSubscription(portalUserId) {
 
 export async function listActiveCloudSubscriptions() {
   const res = await supabaseRest(
-    `${TABLE_NAME}?enabled=eq.true&select=portal_user_id,participant_name,encrypted_token,encrypted_refresh_cookie,telegram_chat_id,work_days,timezone,holiday_override_date,last_status,last_run_date`
+    `${TABLE_NAME}?enabled=eq.true&select=portal_user_id,participant_name,encrypted_token,encrypted_refresh_cookie,telegram_chat_id,work_days,timezone,auto_fill_time,holiday_override_date,last_status,last_run_date`
   )
   if (!res.ok) {
     const text = await res.text().catch(() => '')

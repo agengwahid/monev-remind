@@ -391,7 +391,7 @@ function handleClearRefreshCookie() {
         <div>
           <div class="flex items-center gap-2 flex-wrap">
             <h3 class="font-title-md text-title-md text-on-surface">
-              Auto-Isi Cloud 23:00 WIB
+              Auto-Isi Cloud ({{ schedule.autoFillTime || '23:00' }} {{ schedule.timezone }})
             </h3>
             <span
               class="text-[11px] font-semibold px-2 py-0.5 rounded-full"
@@ -416,7 +416,7 @@ function handleClearRefreshCookie() {
             </span>
           </div>
           <p class="font-body-sm text-body-sm text-on-surface-variant mt-1">
-            Khusus pengguna PWA / iPhone: server tetap mengisi Monev otomatis pukul 23:00 WIB meski HP terkunci atau browser ditutup.
+            Khusus pengguna PWA / iPhone: server tetap mengisi Monev otomatis mengikuti jam <strong>{{ schedule.autoFillTime || '23:00' }} {{ schedule.timezone }}</strong> meski HP terkunci atau browser ditutup.
           </p>
         </div>
         <button
@@ -446,7 +446,7 @@ function handleClearRefreshCookie() {
           class="mt-0.5 h-4 w-4 rounded accent-secondary flex-shrink-0"
         />
         <span class="font-body-sm text-[12px] text-on-surface-variant leading-relaxed">
-          Saya setuju sesi MagangHub (token &amp; refresh cookie opsional) disimpan terenkripsi <strong>AES-256</strong> di server khusus untuk perpanjangan sesi &amp; Auto-Isi Cloud 23:00 WIB, dan saya bisa menghapusnya kapan saja.
+          Saya setuju sesi MagangHub (token &amp; refresh cookie opsional) disimpan terenkripsi <strong>AES-256</strong> di server khusus untuk perpanjangan sesi &amp; Auto-Isi Cloud ({{ schedule.autoFillTime || '23:00' }} {{ schedule.timezone }}), dan saya bisa menghapusnya kapan saja.
         </span>
       </label>
 
@@ -524,7 +524,7 @@ function handleClearRefreshCookie() {
       </p>
 
       <p class="font-body-sm text-[11px] text-outline leading-relaxed">
-        Tanpa Refresh Cookie, token MagangHub berlaku <strong>6 jam</strong> (perbarui setelah pukul 18:00 WIB). Dengan Refresh Cookie, server otomatis memperpanjang sesi saat Cron 23:00 WIB berjalan.
+        Jam eksekusi Cloud mengikuti pilihan <strong>Jam Eksekusi Auto-Isi</strong> di atas ({{ schedule.autoFillTime || '23:00' }} {{ schedule.timezone }}). Dengan Refresh Cookie, server otomatis memperpanjang sesi &gt; 6 jam saat jadwal berjalan.
       </p>
     </div>
 

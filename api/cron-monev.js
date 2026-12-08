@@ -53,10 +53,46 @@ function getMonthStartsFromDateKey(todayKey) {
   return { curMonth, prevMonth }
 }
 
-function getWibIsoWeekday(todayKey) {
-  const dt = new Date(`${todayKey}T12:00:00Z`)
+const TZ_MAP = {
+  WIB: 'Asia/Jakarta',
+  WITA: 'Asia/Makassar',
+  WIT: 'Asia/Jayapura'
+}
+
+function getZonedNowParts(now, tzLabel = 'WIB') {
+  const timeZone = TZ_MAP[tzLabel] || TZ_MAP.WIB
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(now)
+
+  const get = (type) => parts.find((p) => p.type === type)?.value || '00'
+  const dateKey = `${get('year')}-${get('month')}-${get('day')}`
+  const hour = Number(get('hour'))
+  const minute = Number(get('minute'))
+  const dt = new Date(`${dateKey}T12:00:00Z`)
   const day = dt.getUTCDay()
-  return day === 0 ? 7 : day
+  const isoWeekday = day === 0 ? 7 : day
+
+  return {
+    dateKey,
+    hour,
+    minute,
+    minutes: hour * 60 + minute,
+    hhmm: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+    isoWeekday
+  }
+}
+
+function parseAutoFillMinutes(hhmm = '23:00') {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(hhmm || '').trim())
+  if (!match) return 23 * 60
+  return Number(match[1]) * 60 + Number(match[2])
 }
 
 async function fetchLatestDailyLog(userId, todayKey, headers) {
@@ -106,9 +142,10 @@ async function sendTelegramAlert(botToken, chatId, message) {
   }
 }
 
-async function processAccount(acc, todayKey, wibWeekday, globalBotToken) {
+async function processAccount(acc, todayKey, weekday, globalBotToken) {
   const token = (acc.token || '').replace(/^Bearer\s+/i, '').trim()
   const name = acc.name || 'Peserta'
+  const timeLabel = `${acc.autoFillTime || '23:00'} ${acc.timezone || 'WIB'}`
   const chatId = acc.telegramChatId || process.env.TELEGRAM_CHAT_ID
 
   if (!token) {
@@ -119,7 +156,7 @@ async function processAccount(acc, todayKey, wibWeekday, globalBotToken) {
     return { name, status: 'off_day', note: 'Mode Libur Hari Ini aktif di pengaturan peserta' }
   }
 
-  if (Array.isArray(acc.workDays) && acc.workDays.length > 0 && !acc.workDays.includes(wibWeekday)) {
+  if (Array.isArray(acc.workDays) && acc.workDays.length > 0 && !acc.workDays.includes(weekday)) {
     return { name, status: 'off_day', note: 'Bukan hari kerja aktif di jadwal peserta' }
   }
 
@@ -153,7 +190,7 @@ async function processAccount(acc, todayKey, wibWeekday, globalBotToken) {
       await sendTelegramAlert(
         globalBotToken,
         chatId,
-        `⚠️ <b>Auto-Monev 23:00 Gagal untuk ${name}</b>\nSesi MagangHub Anda berakhir. Silakan login ulang di aplikasi/PWA dan aktifkan kembali Auto-Isi Cloud.`
+        `⚠️ <b>Auto-Monev ${timeLabel} Gagal untuk ${name}</b>\nSesi MagangHub Anda berakhir. Silakan login ulang di aplikasi/PWA dan aktifkan kembali Auto-Isi Cloud.`
       )
       return { name, status: 'session_expired', note: 'Sesi MagangHub habis' }
     }
@@ -216,7 +253,7 @@ async function processAccount(acc, todayKey, wibWeekday, globalBotToken) {
       await sendTelegramAlert(
         globalBotToken,
         chatId,
-        `✅ <b>Auto-Monev 23:00 Berhasil (${name})</b>\nAbsensi tanggal ${todayKey} telah berhasil diisi otomatis ke portal MagangHub Kemnaker.`
+        `✅ <b>Auto-Monev ${timeLabel} Berhasil (${name})</b>\nAbsensi tanggal ${todayKey} telah berhasil diisi otomatis ke portal MagangHub Kemnaker.`
       )
       return {
         name,
@@ -232,7 +269,7 @@ async function processAccount(acc, todayKey, wibWeekday, globalBotToken) {
     await sendTelegramAlert(
       globalBotToken,
       chatId,
-      `❌ <b>Auto-Monev 23:00 Gagal (${name})</b>\nServer Kemnaker merespons status ${postRes.status}.`
+      `❌ <b>Auto-Monev ${timeLabel} Gagal (${name})</b>\nServer Kemnaker merespons status ${postRes.status}.`
     )
     return {
       name,
@@ -258,13 +295,10 @@ export default async function handler(req, res) {
     return res.status(401).json({ error: 'Unauthorized: Invalid CRON_SECRET' })
   }
 
-  const todayKey = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Jakarta',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  }).format(new Date())
-  const wibWeekday = getWibIsoWeekday(todayKey)
+  const now = new Date()
+  const wibNow = getZonedNowParts(now, 'WIB')
+  const todayKey = wibNow.dateKey
+  const forceAll = req.query?.force === '1'
   const globalBotToken = process.env.TELEGRAM_BOT_TOKEN
 
   const accounts = []
@@ -302,17 +336,30 @@ export default async function handler(req, res) {
 
   const supabaseCfg = getSupabaseConfig()
   const preFailures = []
+  let skippedNotDue = 0
 
   if (supabaseCfg.isConfigured) {
     try {
       const rows = await listActiveCloudSubscriptions()
       for (const row of rows) {
+        const userTz = ['WIB', 'WITA', 'WIT'].includes(row.timezone) ? row.timezone : 'WIB'
+        const userNow = getZonedNowParts(now, userTz)
+        const userAutoFillTime = row.auto_fill_time || '23:00'
+
         if (
-          row.last_run_date === todayKey &&
-          (row.last_status === 'submitted' || row.last_status === 'already_filled')
+          row.last_run_date === userNow.dateKey &&
+          (row.last_status === 'submitted' ||
+            row.last_status === 'already_filled' ||
+            row.last_status === 'off_day')
         ) {
           continue
         }
+
+        if (!forceAll && userNow.minutes < parseAutoFillMinutes(userAutoFillTime)) {
+          skippedNotDue++
+          continue
+        }
+
         try {
           const plainToken = decryptToken(row.encrypted_token, supabaseCfg.encryptionSecret)
             .replace(/^Bearer\s+/i, '')
@@ -330,6 +377,10 @@ export default async function handler(req, res) {
             refreshCookie: plainRefreshCookie || undefined,
             telegramChatId: row.telegram_chat_id || undefined,
             workDays: Array.isArray(row.work_days) ? row.work_days : undefined,
+            timezone: userTz,
+            autoFillTime: userAutoFillTime,
+            targetDateKey: userNow.dateKey,
+            targetWeekday: userNow.isoWeekday,
             holidayOverrideDate: row.holiday_override_date || undefined
           })
         } catch (err) {
@@ -342,7 +393,7 @@ export default async function handler(req, res) {
           await updateCloudSubscriptionRunStatus(row.portal_user_id, {
             enabled: false,
             last_status: 'error',
-            last_run_date: todayKey,
+            last_run_date: userNow.dateKey,
             last_error: errMsg
           })
         }
@@ -358,7 +409,15 @@ export default async function handler(req, res) {
 
   if (accounts.length === 0 && preFailures.length === 0) {
     return res.status(200).json({
-      message: 'Tidak ada akun Env maupun peserta aktif Cloud Auto-Fill untuk diproses.'
+      success: true,
+      executionTimeWIB: `${wibNow.dateKey} ${wibNow.hhmm}`,
+      skippedNotDue,
+      totalAccounts: 0,
+      results: [],
+      message:
+        skippedNotDue > 0
+          ? `${skippedNotDue} peserta aktif belum memasuki jam auto-isi masing-masing.`
+          : 'Tidak ada akun Env maupun peserta aktif Cloud Auto-Fill untuk diproses.'
     })
   }
 
@@ -368,12 +427,14 @@ export default async function handler(req, res) {
     const batch = accounts.slice(i, i + BATCH_SIZE)
     const batchResults = await Promise.all(
       batch.map(async (acc) => {
-        const result = await processAccount(acc, todayKey, wibWeekday, globalBotToken)
+        const accDateKey = acc.targetDateKey || todayKey
+        const accWeekday = acc.targetWeekday || wibNow.isoWeekday
+        const result = await processAccount(acc, accDateKey, accWeekday, globalBotToken)
         if (acc.source === 'supabase' && acc.portalUserId) {
           const isFailure = result.status === 'error' || result.status === 'session_expired'
           const patch = {
             last_status: result.status,
-            last_run_date: todayKey,
+            last_run_date: accDateKey,
             last_error: isFailure ? result.error || result.note || 'Gagal diproses' : null,
             ...(result.status === 'session_expired' ? { enabled: false } : {})
           }
@@ -403,7 +464,8 @@ export default async function handler(req, res) {
 
   return res.status(200).json({
     success: true,
-    executionTimeWIB: `${todayKey} 23:00`,
+    executionTimeWIB: `${wibNow.dateKey} ${wibNow.hhmm}`,
+    skippedNotDue,
     totalAccounts: results.length,
     results
   })
