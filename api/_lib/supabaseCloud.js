@@ -144,8 +144,19 @@ export function mergeCookieHeader(existingCookieHeader, setCookieHeaders = []) {
     .join('; ')
 }
 
+export function normalizeRefreshCookieHeader(rawCookie) {
+  let clean = String(rawCookie || '').trim()
+  if (!clean) return ''
+  clean = clean.replace(/^cookie\s*:\s*/i, '').trim()
+  if (!clean) return ''
+  if (!clean.includes('=')) {
+    return `monev_refresh_token=${clean}`
+  }
+  return clean
+}
+
 export async function refreshKemnakerSession(cookieHeader) {
-  const cleanCookie = String(cookieHeader || '').trim()
+  const cleanCookie = normalizeRefreshCookieHeader(cookieHeader)
   if (!cleanCookie) {
     return { ok: false, status: 401, error: 'Refresh cookie kosong.' }
   }
@@ -154,6 +165,7 @@ export async function refreshKemnakerSession(cookieHeader) {
     method: 'POST',
     headers: {
       Accept: 'application/json',
+      'Content-Type': 'application/json',
       Cookie: cleanCookie,
       Origin: 'https://monev.maganghub.kemnaker.go.id',
       Referer: 'https://monev.maganghub.kemnaker.go.id/'
@@ -169,7 +181,7 @@ export async function refreshKemnakerSession(cookieHeader) {
   const mergedCookieHeader = mergeCookieHeader(cleanCookie, setCookies)
 
   if (res.status === 401 || res.status === 403) {
-    return { ok: false, status: res.status, error: 'Refresh cookie Kemnaker sudah habis.' }
+    return { ok: false, status: res.status, error: `Refresh cookie Kemnaker ditolak/habis (HTTP ${res.status}).` }
   }
 
   if (!res.ok) {
@@ -177,7 +189,9 @@ export async function refreshKemnakerSession(cookieHeader) {
   }
 
   const json = await res.json().catch(() => ({}))
-  const newToken = String(json?.access_token || json?.data?.access_token || '').trim()
+  const newToken = String(
+    json?.access_token || json?.token || json?.data?.access_token || json?.data?.token || ''
+  ).trim()
   if (!newToken) {
     return { ok: false, status: 401, error: 'Server Kemnaker tidak mengembalikan access_token baru.' }
   }
@@ -246,10 +260,10 @@ export async function upsertCloudSubscription(input) {
   }
 
   if (typeof input.refreshCookie === 'string' && input.refreshCookie.trim()) {
-    record.encrypted_refresh_cookie = encryptToken(
-      input.refreshCookie.trim().slice(0, 4096),
-      cfg.encryptionSecret
-    )
+    const normalizedCookie = normalizeRefreshCookieHeader(input.refreshCookie).slice(0, 4096)
+    if (normalizedCookie) {
+      record.encrypted_refresh_cookie = encryptToken(normalizedCookie, cfg.encryptionSecret)
+    }
   } else if (input.refreshCookie === null) {
     record.encrypted_refresh_cookie = null
   }

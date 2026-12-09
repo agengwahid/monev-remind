@@ -193,6 +193,7 @@ async function processAccount(acc, todayKey, weekday, globalBotToken) {
     let headers = buildHeaders(activeToken)
     let homeRes = await fetch(`${KEMNAKER_API_BASE}/users/me/home`, { headers })
 
+    let refreshFailureReason = ''
     if ((homeRes.status === 401 || homeRes.status === 403) && acc.refreshCookie) {
       const refreshed = await refreshKemnakerSession(acc.refreshCookie)
       if (refreshed.ok && refreshed.accessToken) {
@@ -201,16 +202,26 @@ async function processAccount(acc, todayKey, weekday, globalBotToken) {
         refreshedCookie = refreshed.mergedCookieHeader || acc.refreshCookie
         headers = buildHeaders(activeToken)
         homeRes = await fetch(`${KEMNAKER_API_BASE}/users/me/home`, { headers })
+        if (homeRes.status === 401 || homeRes.status === 403) {
+          refreshFailureReason = `Token hasil refresh tetap ditolak (HTTP ${homeRes.status})`
+        }
+      } else {
+        refreshFailureReason = refreshed.error || `Refresh gagal (HTTP ${refreshed.status || 401})`
       }
+    } else if (homeRes.status === 401 || homeRes.status === 403) {
+      refreshFailureReason = 'Belum ada Refresh Cookie tersimpan'
     }
 
     if (homeRes.status === 401 || homeRes.status === 403) {
+      const detailNote = refreshFailureReason
+        ? `Sesi MagangHub habis (${refreshFailureReason})`
+        : 'Sesi MagangHub habis'
       await sendTelegramAlert(
         globalBotToken,
         chatId,
-        `⚠️ <b>Auto-Monev ${timeLabel} Gagal untuk ${safeName}</b>\nSesi MagangHub Anda berakhir. Silakan login ulang di aplikasi/PWA dan aktifkan kembali Auto-Isi Cloud.`
+        `⚠️ <b>Auto-Monev ${timeLabel} Gagal untuk ${safeName}</b>\n${escapeHtml(detailNote)}. Silakan login ulang di aplikasi/PWA dan aktifkan kembali Auto-Isi Cloud.`
       )
-      return { name, status: 'session_expired', note: 'Sesi MagangHub habis' }
+      return { name, status: 'session_expired', note: detailNote }
     }
 
     if (!homeRes.ok) {
