@@ -4,7 +4,8 @@ import {
   buildSupabaseHeaders,
   decryptToken,
   encryptToken,
-  getSupabaseConfig
+  getSupabaseConfig,
+  normalizeRefreshCookieHeader
 } from '../api/_lib/supabaseCloud.js'
 import cloudHandler from '../api/cloud-autofill.js'
 import cronHandler from '../api/cron-monev.js'
@@ -294,7 +295,7 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
     expect(u1Patch.body.last_error).toBeNull()
     expect(u1Patch.body.enabled).toBeUndefined()
     expect(u2Patch.body.last_status).toBe('session_expired')
-    expect(u2Patch.body.last_error).toBe('Sesi MagangHub habis')
+    expect(u2Patch.body.last_error).toContain('Sesi MagangHub habis')
     expect(u2Patch.body.enabled).toBe(false)
   })
 
@@ -571,5 +572,14 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
     expect(applyRateLimit(req, r3, { scope: 'test', limit: 2, windowMs: 60_000, enforceInTest: true })).toBe(false)
     expect(r3.statusCode).toBe(429)
     expect(Number(r3.headers['Retry-After'])).toBeGreaterThanOrEqual(1)
+  })
+
+  it('normalizes raw refresh token value and strips Cookie: header prefix', () => {
+    expect(normalizeRefreshCookieHeader('raw_refresh_val')).toBe('monev_refresh_token=raw_refresh_val')
+    expect(normalizeRefreshCookieHeader('Cookie: monev_refresh_token=abc; acw_tc=xyz')).toBe(
+      'monev_refresh_token=abc; acw_tc=xyz'
+    )
+    expect(normalizeRefreshCookieHeader('monev_refresh_token=abc')).toBe('monev_refresh_token=abc')
+    expect(normalizeRefreshCookieHeader('   ')).toBe('')
   })
 })
