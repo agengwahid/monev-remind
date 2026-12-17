@@ -58,7 +58,10 @@ export const DEFAULT_SCHEDULE: ScheduleConfig = {
   autoFillAt2300: true,
   autoFillTime: '23:00',
   lastAutoFilledDate: '',
-  cloudAutoFillEnabled: false
+  cloudAutoFillEnabled: false,
+  logTemplates: [],
+  lastTemplateIndex: -1,
+  aiParaphraseEnabled: false
 }
 
 export const DEFAULT_ALARMS: AlarmRule[] = [

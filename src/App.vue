@@ -138,10 +138,16 @@ async function handleToggleCloudAutofill(payload: {
   enabled: boolean
   consentAccepted?: boolean
   refreshCookie?: string | null
+  geminiApiKey?: string | null
+  aiParaphraseEnabled?: boolean
+  logTemplates?: readonly import('@/types/app').DailyLogTemplate[]
 }) {
   const res = await store.toggleCloudAutofill(payload.enabled, {
     consentAccepted: payload.consentAccepted,
-    refreshCookie: payload.refreshCookie
+    refreshCookie: payload.refreshCookie,
+    geminiApiKey: payload.geminiApiKey,
+    aiParaphraseEnabled: payload.aiParaphraseEnabled,
+    logTemplates: payload.logTemplates
   })
   if (res.message) {
     showToast(res.message)
@@ -213,6 +219,8 @@ async function handleToggleCloudAutofill(payload: {
           :alarms="store.alarms.value"
           :profile="store.profile.value"
           :cloud-state="store.cloudState.value"
+          :latest-log-draft="store.latestLogDraft.value"
+          :test-paraphrase-fn="store.testParaphraseDraft"
           :is-holiday-today="
             store.todayRecord.value.isHolidayOverride ||
             store.todayRecord.value.status === 'libur'

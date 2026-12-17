@@ -4,6 +4,7 @@
  */
 
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
+import { sanitizeLogTemplates } from './logQuality.js'
 
 const KEMNAKER_USERS_ME_URL = 'https://monev-api.maganghub.kemnaker.go.id/api/v1/users/me'
 const KEMNAKER_REFRESH_URL = 'https://monev-api.maganghub.kemnaker.go.id/api/v1/auth/refresh'
@@ -219,7 +220,7 @@ async function supabaseRest(pathWithQuery, options = {}) {
 
 export async function getCloudSubscription(portalUserId) {
   const res = await supabaseRest(
-    `${TABLE_NAME}?portal_user_id=eq.${encodeURIComponent(portalUserId)}&select=portal_user_id,participant_name,encrypted_refresh_cookie,telegram_chat_id,work_days,timezone,auto_fill_time,holiday_override_date,enabled,last_status,last_run_date,last_error,updated_at`
+    `${TABLE_NAME}?portal_user_id=eq.${encodeURIComponent(portalUserId)}&select=portal_user_id,participant_name,encrypted_refresh_cookie,encrypted_gemini_key,telegram_chat_id,work_days,timezone,auto_fill_time,holiday_override_date,log_templates,last_template_index,ai_paraphrase_enabled,enabled,last_status,last_run_date,last_error,updated_at`
   )
   if (!res.ok) {
     const text = await res.text().catch(() => '')
@@ -268,6 +269,23 @@ export async function upsertCloudSubscription(input) {
     record.encrypted_refresh_cookie = null
   }
 
+  if (Array.isArray(input.logTemplates)) {
+    record.log_templates = sanitizeLogTemplates(input.logTemplates)
+  }
+
+  if (typeof input.aiParaphraseEnabled === 'boolean') {
+    record.ai_paraphrase_enabled = input.aiParaphraseEnabled
+  }
+
+  if (typeof input.geminiApiKey === 'string' && input.geminiApiKey.trim()) {
+    record.encrypted_gemini_key = encryptToken(
+      input.geminiApiKey.trim().slice(0, 512),
+      cfg.encryptionSecret
+    )
+  } else if (input.geminiApiKey === null) {
+    record.encrypted_gemini_key = null
+  }
+
   const res = await supabaseRest(`${TABLE_NAME}?on_conflict=portal_user_id`, {
     method: 'POST',
     headers: {
@@ -297,7 +315,7 @@ export async function deleteCloudSubscription(portalUserId) {
 
 export async function listActiveCloudSubscriptions() {
   const res = await supabaseRest(
-    `${TABLE_NAME}?enabled=eq.true&select=portal_user_id,participant_name,encrypted_token,encrypted_refresh_cookie,telegram_chat_id,work_days,timezone,auto_fill_time,holiday_override_date,last_status,last_run_date`
+    `${TABLE_NAME}?enabled=eq.true&select=portal_user_id,participant_name,encrypted_token,encrypted_refresh_cookie,encrypted_gemini_key,telegram_chat_id,work_days,timezone,auto_fill_time,holiday_override_date,log_templates,last_template_index,ai_paraphrase_enabled,last_status,last_run_date`
   )
   if (!res.ok) {
     const text = await res.text().catch(() => '')

@@ -28,12 +28,14 @@ import {
   DEFAULT_CLOUD_AUTOFILL_STATE,
   fetchCloudAutofillStatus,
   isCloudAutofillWebSupported,
-  mutateCloudAutofill
+  mutateCloudAutofill,
+  testCloudParaphrase
 } from '@/services/cloudAutofillService'
 import { sendTelegramReminder } from '@/services/telegramService'
 import type {
   AlarmRule,
   CloudAutofillState,
+  DailyLogTemplate,
   InternProfile,
   MonevRecord,
   NotificationLog,
@@ -297,10 +299,26 @@ export function useMagangStore() {
     cloudState.value = { ...cloudState.value, loading: true }
     const next = await fetchCloudAutofillStatus(profile.value.portalAccessToken)
     cloudState.value = next
-    if (next.configured && next.enabled !== Boolean(schedule.value.cloudAutoFillEnabled)) {
-      const updatedSched: ScheduleConfig = { ...schedule.value, cloudAutoFillEnabled: next.enabled }
-      await db.schedule.put(updatedSched).catch(() => {})
-      schedule.value = updatedSched
+    if (next.configured) {
+      const schedPatch: Partial<ScheduleConfig> = {}
+      if (next.enabled !== Boolean(schedule.value.cloudAutoFillEnabled)) {
+        schedPatch.cloudAutoFillEnabled = next.enabled
+      }
+      if (
+        next.enabled &&
+        next.logTemplates.length > 0 &&
+        (!schedule.value.logTemplates || schedule.value.logTemplates.length === 0)
+      ) {
+        schedPatch.logTemplates = [...next.logTemplates]
+      }
+      if (next.enabled && next.aiParaphraseEnabled !== Boolean(schedule.value.aiParaphraseEnabled)) {
+        schedPatch.aiParaphraseEnabled = next.aiParaphraseEnabled
+      }
+      if (Object.keys(schedPatch).length > 0) {
+        const updatedSched: ScheduleConfig = { ...schedule.value, ...schedPatch }
+        await db.schedule.put(updatedSched).catch(() => {})
+        schedule.value = updatedSched
+      }
     }
   }
 
@@ -313,10 +331,18 @@ export function useMagangStore() {
       workDays: schedule.value.workDays,
       timezone: schedule.value.timezone,
       autoFillTime: schedule.value.autoFillTime || '23:00',
-      holidayOverrideDate: todayRecord.value.isHolidayOverride ? todayKey.value : ''
+      holidayOverrideDate: todayRecord.value.isHolidayOverride ? todayKey.value : '',
+      logTemplates: schedule.value.logTemplates ?? [],
+      aiParaphraseEnabled: Boolean(schedule.value.aiParaphraseEnabled)
     })
-    if (res.ok && res.autoFillTime) {
-      cloudState.value = { ...cloudState.value, autoFillTime: res.autoFillTime }
+    if (res.ok) {
+      cloudState.value = {
+        ...cloudState.value,
+        autoFillTime: res.autoFillTime || cloudState.value.autoFillTime,
+        hasGeminiKey: res.hasGeminiKey ?? cloudState.value.hasGeminiKey,
+        aiParaphraseEnabled: res.aiParaphraseEnabled ?? cloudState.value.aiParaphraseEnabled,
+        logTemplates: res.logTemplates ?? cloudState.value.logTemplates
+      }
     }
   }
 
@@ -325,6 +351,9 @@ export function useMagangStore() {
     options?: {
       consentAccepted?: boolean
       refreshCookie?: string | null
+      geminiApiKey?: string | null
+      aiParaphraseEnabled?: boolean
+      logTemplates?: readonly DailyLogTemplate[]
     }
   ): Promise<{ ok: boolean; message: string }> {
     const targetEnabled = nextEnabled ?? !cloudState.value.enabled
@@ -333,6 +362,15 @@ export function useMagangStore() {
       accessToken: profile.value.portalAccessToken,
       consentAccepted: targetEnabled ? Boolean(options?.consentAccepted) : undefined,
       refreshCookie: options?.refreshCookie,
+      geminiApiKey: options?.geminiApiKey,
+      aiParaphraseEnabled:
+        options?.aiParaphraseEnabled !== undefined
+          ? options.aiParaphraseEnabled
+          : Boolean(schedule.value.aiParaphraseEnabled),
+      logTemplates:
+        options?.logTemplates !== undefined
+          ? options.logTemplates
+          : (schedule.value.logTemplates ?? []),
       telegramChatId: profile.value.telegramChatId,
       workDays: schedule.value.workDays,
       timezone: schedule.value.timezone,
@@ -348,6 +386,11 @@ export function useMagangStore() {
       hasRefreshCookie: res.ok
         ? Boolean(res.hasRefreshCookie)
         : cloudState.value.hasRefreshCookie,
+      hasGeminiKey: res.ok ? Boolean(res.hasGeminiKey) : cloudState.value.hasGeminiKey,
+      aiParaphraseEnabled: res.ok
+        ? Boolean(res.aiParaphraseEnabled)
+        : cloudState.value.aiParaphraseEnabled,
+      logTemplates: res.ok && res.logTemplates ? res.logTemplates : cloudState.value.logTemplates,
       autoFillTime: res.ok && res.autoFillTime ? res.autoFillTime : cloudState.value.autoFillTime,
       lastStatus: res.lastStatus ?? cloudState.value.lastStatus,
       lastRunDate: res.lastRunDate ?? cloudState.value.lastRunDate,
@@ -358,13 +401,32 @@ export function useMagangStore() {
     if (res.ok) {
       const updatedSched: ScheduleConfig = {
         ...schedule.value,
-        cloudAutoFillEnabled: res.enabled
+        cloudAutoFillEnabled: res.enabled,
+        ...(options?.aiParaphraseEnabled !== undefined
+          ? { aiParaphraseEnabled: options.aiParaphraseEnabled }
+          : {}),
+        ...(options?.logTemplates !== undefined ? { logTemplates: [...options.logTemplates] } : {})
       }
       await db.schedule.put(updatedSched).catch(() => {})
       schedule.value = updatedSched
     }
 
     return { ok: res.ok, message: res.message }
+  }
+
+  async function testParaphraseDraft(options?: {
+    geminiApiKey?: string
+    draft?: {
+      activity_log: string
+      lesson_learned: string
+      obstacles: string
+    }
+  }) {
+    return testCloudParaphrase({
+      accessToken: profile.value.portalAccessToken,
+      geminiApiKey: options?.geminiApiKey,
+      draft: options?.draft
+    })
   }
 
   async function syncPortalStatus(options?: {
@@ -530,10 +592,48 @@ export function useMagangStore() {
     isAutoFilling.value = true
     try {
       const fallbackDraft = findLatestDailyLogPayload(records.value, todayKey.value)
+      const templates = (schedule.value.logTemplates ?? []).filter((t) =>
+        Boolean(t.activity_log?.trim())
+      )
+      let nextTemplateIndex: number | undefined
+      let selectedDraft: LatestDailyLogDraft | null = null
+
+      if (templates.length > 0) {
+        const prevIdx =
+          typeof schedule.value.lastTemplateIndex === 'number'
+            ? schedule.value.lastTemplateIndex
+            : -1
+        nextTemplateIndex = prevIdx < 0 ? 0 : (prevIdx + 1) % templates.length
+        const picked = templates[nextTemplateIndex]!
+        selectedDraft = normalizeDailyLogDraftForSubmit({
+          activity_log: picked.activity_log,
+          lesson_learned: picked.lesson_learned,
+          obstacles: picked.obstacles
+        })
+      }
+
+      let customDraftToSubmit: LatestDailyLogDraft | undefined = selectedDraft ?? undefined
+      const draftForAi = selectedDraft ?? fallbackDraft
+      if (
+        schedule.value.aiParaphraseEnabled &&
+        cloudState.value.configured &&
+        cloudState.value.hasGeminiKey &&
+        draftForAi
+      ) {
+        const aiRes = await testCloudParaphrase({
+          accessToken: profile.value.portalAccessToken,
+          draft: normalizeDailyLogDraftForSubmit(draftForAi)
+        })
+        if (aiRes.ok && aiRes.draft) {
+          customDraftToSubmit = normalizeDailyLogDraftForSubmit(aiRes.draft)
+        }
+      }
+
       const res = await autoSubmitMonevFromYesterday({
         accessToken: profile.value.portalAccessToken,
         targetDate: todayKey.value,
-        fallbackDraft
+        fallbackDraft,
+        customDraft: customDraftToSubmit
       })
 
       if (res.accessToken && res.accessToken !== profile.value.portalAccessToken) {
@@ -541,15 +641,20 @@ export function useMagangStore() {
       }
 
       if (res.outcome === 'submitted') {
-        await updateSchedule({ lastAutoFilledDate: todayKey.value })
+        await updateSchedule({
+          lastAutoFilledDate: todayKey.value,
+          ...(nextTemplateIndex !== undefined ? { lastTemplateIndex: nextTemplateIndex } : {})
+        })
         await upsertRecord({
           date: todayKey.value,
           status: 'terisi',
           filledAt: new Date().toISOString(),
           approvalStatus: 'SUBMITTED',
-          activityLog: res.activityLog ?? fallbackDraft?.activity_log ?? '',
-          lessonLearned: fallbackDraft?.lesson_learned ?? '',
-          obstacles: fallbackDraft?.obstacles ?? '',
+          activityLog:
+            res.activityLog ?? customDraftToSubmit?.activity_log ?? fallbackDraft?.activity_log ?? '',
+          lessonLearned:
+            customDraftToSubmit?.lesson_learned ?? fallbackDraft?.lesson_learned ?? '',
+          obstacles: customDraftToSubmit?.obstacles ?? fallbackDraft?.obstacles ?? '',
           isAutoFilled: true,
           isHolidayOverride: false
         })
@@ -903,6 +1008,7 @@ export function useMagangStore() {
     updateSchedule,
     refreshCloudAutofillStatus,
     toggleCloudAutofill,
+    testParaphraseDraft,
     toggleHolidayToday,
     addNotification,
     markAllNotificationsRead,

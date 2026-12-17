@@ -34,6 +34,13 @@ export interface InternProfile {
   portalAccessToken: string
 }
 
+export interface DailyLogTemplate {
+  id: string
+  activity_log: string
+  lesson_learned: string
+  obstacles: string
+}
+
 export interface ScheduleConfig {
   id: 'default'
   workDays: readonly number[] // 1 = Senin ... 7 = Minggu
@@ -45,6 +52,9 @@ export interface ScheduleConfig {
   autoFillTime: string // Default '23:00'
   lastAutoFilledDate?: string
   cloudAutoFillEnabled?: boolean
+  logTemplates?: readonly DailyLogTemplate[]
+  lastTemplateIndex?: number
+  aiParaphraseEnabled?: boolean
 }
 
 export interface CloudAutofillState {
@@ -53,6 +63,9 @@ export interface CloudAutofillState {
   loading: boolean
   enabled: boolean
   hasRefreshCookie: boolean
+  hasGeminiKey: boolean
+  aiParaphraseEnabled: boolean
+  logTemplates: readonly DailyLogTemplate[]
   autoFillTime: string
   lastStatus: string
   lastRunDate: string
