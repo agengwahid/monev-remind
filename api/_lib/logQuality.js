@@ -6,7 +6,7 @@
 
 export const MAX_LOG_TEMPLATES = 10
 export const MAX_TEMPLATE_FIELD_LEN = 2000
-const GEMINI_DEFAULT_MODEL = 'gemini-2.5-flash-lite'
+const GEMINI_DEFAULT_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash']
 const GEMINI_TIMEOUT_MS = 8000
 
 /**
@@ -108,9 +108,11 @@ export async function paraphraseMonevDraft(draft, geminiApiKey, options = {}) {
     return { ok: false, paraphrased: false, draft: original, error: 'Teks aktivitas kosong.' }
   }
 
-  const model = String(options.model || process.env.GEMINI_PARAPHRASE_MODEL || GEMINI_DEFAULT_MODEL).trim()
+  const preferredModel = String(options.model || process.env.GEMINI_PARAPHRASE_MODEL || '').trim()
+  const modelsToTry = Array.from(
+    new Set([preferredModel, ...GEMINI_DEFAULT_MODELS].filter(Boolean))
+  )
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : GEMINI_TIMEOUT_MS
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
 
   const prompt = [
     'Anda adalah asisten penulis log harian magang (Monev Kemnaker RI) dalam Bahasa Indonesia.',
@@ -124,80 +126,93 @@ export async function paraphraseMonevDraft(draft, geminiApiKey, options = {}) {
     JSON.stringify(original)
   ].join('\n')
 
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let lastError = 'Gagal memanggil Gemini API.'
 
-  try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': cleanKey
-      },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.55,
-          maxOutputTokens: 1024,
-          responseMimeType: 'application/json'
+  for (const model of modelsToTry) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': cleanKey
+        },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.55,
+            maxOutputTokens: 1024,
+            responseMimeType: 'application/json'
+          }
+        }),
+        signal: controller.signal
+      })
+
+      if (!res.ok) {
+        let detail = `Gemini HTTP ${res.status}`
+        try {
+          const errJson = await res.json()
+          const msg = errJson?.error?.message
+          if (msg) detail = `${detail}: ${String(msg).slice(0, 180)}`
+        } catch {
+          // ignore parse failure
         }
-      }),
-      signal: controller.signal
-    })
-
-    if (!res.ok) {
-      let detail = `Gemini HTTP ${res.status}`
-      try {
-        const errJson = await res.json()
-        const msg = errJson?.error?.message
-        if (msg) detail = `${detail}: ${String(msg).slice(0, 140)}`
-      } catch {
-        // ignore parse failure
+        lastError = detail
+        // Only try fallback model when model is unavailable/deprecated (404)
+        if (res.status === 404) {
+          continue
+        }
+        return { ok: false, paraphrased: false, draft: original, error: detail }
       }
-      return { ok: false, paraphrased: false, draft: original, error: detail }
-    }
 
-    const data = await res.json().catch(() => ({}))
-    const rawText = data?.candidates?.[0]?.content?.parts
-      ?.map((p) => (typeof p?.text === 'string' ? p.text : ''))
-      .join('')
-      .trim()
+      const data = await res.json().catch(() => ({}))
+      const rawText = data?.candidates?.[0]?.content?.parts
+        ?.map((p) => (typeof p?.text === 'string' ? p.text : ''))
+        .join('')
+        .trim()
 
-    const parsed = extractJsonObject(rawText)
-    if (!parsed || typeof parsed !== 'object') {
+      const parsed = extractJsonObject(rawText)
+      if (!parsed || typeof parsed !== 'object') {
+        return {
+          ok: false,
+          paraphrased: false,
+          draft: original,
+          error: 'Respons Gemini bukan JSON valid.'
+        }
+      }
+
+      const nextDraft = {
+        activity_log: String(parsed.activity_log || '').replace(/\s+/g, ' ').trim() || original.activity_log,
+        lesson_learned:
+          String(parsed.lesson_learned || '').replace(/\s+/g, ' ').trim() || original.lesson_learned,
+        obstacles: String(parsed.obstacles || '').replace(/\s+/g, ' ').trim() || original.obstacles
+      }
+
+      return {
+        ok: true,
+        paraphrased: true,
+        model,
+        draft: nextDraft
+      }
+    } catch (err) {
+      const isAbort = err?.name === 'AbortError'
       return {
         ok: false,
         paraphrased: false,
         draft: original,
-        error: 'Respons Gemini bukan JSON valid.'
+        error: isAbort
+          ? 'Permintaan ke Gemini timeout.'
+          : err instanceof Error
+            ? err.message
+            : 'Gagal memanggil Gemini API.'
       }
+    } finally {
+      clearTimeout(timer)
     }
-
-    const nextDraft = {
-      activity_log: String(parsed.activity_log || '').replace(/\s+/g, ' ').trim() || original.activity_log,
-      lesson_learned:
-        String(parsed.lesson_learned || '').replace(/\s+/g, ' ').trim() || original.lesson_learned,
-      obstacles: String(parsed.obstacles || '').replace(/\s+/g, ' ').trim() || original.obstacles
-    }
-
-    return {
-      ok: true,
-      paraphrased: true,
-      draft: nextDraft
-    }
-  } catch (err) {
-    const isAbort = err?.name === 'AbortError'
-    return {
-      ok: false,
-      paraphrased: false,
-      draft: original,
-      error: isAbort
-        ? 'Permintaan ke Gemini timeout.'
-        : err instanceof Error
-          ? err.message
-          : 'Gagal memanggil Gemini API.'
-    }
-  } finally {
-    clearTimeout(timer)
   }
+
+  return { ok: false, paraphrased: false, draft: original, error: lastError }
 }
