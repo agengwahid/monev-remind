@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  paraphraseMonevDraft,
+  sanitizeLogTemplates,
+  selectRotatedTemplate
+} from '../api/_lib/logQuality.js'
 import { applyRateLimit, resetRateLimitBuckets } from '../api/_lib/rateLimit.js'
 import {
   buildSupabaseHeaders,
@@ -581,5 +586,189 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
     )
     expect(normalizeRefreshCookieHeader('monev_refresh_token=abc')).toBe('monev_refresh_token=abc')
     expect(normalizeRefreshCookieHeader('   ')).toBe('')
+  })
+
+  it('rotates Bank Templates round-robin and caps at 10 sanitized entries', () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({
+      id: `t-${i + 1}`,
+      activity_log: `Aktivitas template nomor ${i + 1}`,
+      lesson_learned: `Pembelajaran ${i + 1}`,
+      obstacles: `Kendala ${i + 1}`
+    }))
+    const sanitized = sanitizeLogTemplates(many)
+    expect(sanitized).toHaveLength(10)
+
+    const two = sanitized.slice(0, 2)
+    const first = selectRotatedTemplate(two, -1)
+    expect(first.nextIndex).toBe(0)
+    expect(first.template.id).toBe('t-1')
+
+    const second = selectRotatedTemplate(two, first.nextIndex)
+    expect(second.nextIndex).toBe(1)
+    expect(second.template.id).toBe('t-2')
+
+    const wrapped = selectRotatedTemplate(two, second.nextIndex)
+    expect(wrapped.nextIndex).toBe(0)
+    expect(wrapped.template.id).toBe('t-1')
+
+    expect(selectRotatedTemplate([], -1)).toBeNull()
+  })
+
+  it('paraphrases draft via Gemini API and safely falls back to original on error', async () => {
+    const original = {
+      activity_log: 'Mengerjakan integrasi API dashboard magang dan pengujian komponen bersama tim.',
+      lesson_learned: 'Memahami alur autentikasi serta struktur endpoint REST API Kemnaker.',
+      obstacles: 'Tidak ada kendala berarti dalam pekerjaan harian bersama mentor.'
+    }
+
+    let sentApiKeyHeader = ''
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init = {}) => {
+        if (String(url).includes('generativelanguage.googleapis.com')) {
+          sentApiKeyHeader = init.headers?.['x-goog-api-key'] || ''
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          activity_log:
+                            'Menyelesaikan pengembangan integrasi API pada halaman dashboard magang sekaligus menjalankan uji fungsional komponen bersama tim.',
+                          lesson_learned:
+                            'Memperdalam pemahaman mengenai mekanisme autentikasi serta pengelolaan struktur endpoint REST API secara terstruktur.',
+                          obstacles:
+                            'Seluruh pekerjaan berjalan lancar tanpa kendala signifikan berkat koordinasi rutin bersama mentor dan rekan tim.'
+                        })
+                      }
+                    ]
+                  }
+                }
+              ]
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+        return new Response('{}', { status: 404 })
+      })
+    )
+
+    const okRes = await paraphraseMonevDraft(original, 'AIzaSyTestKey123')
+    expect(okRes.ok).toBe(true)
+    expect(okRes.paraphrased).toBe(true)
+    expect(sentApiKeyHeader).toBe('AIzaSyTestKey123')
+    expect(okRes.draft.activity_log).toContain('Menyelesaikan pengembangan integrasi API')
+
+    // Simulate Gemini quota error (429) -> must safely fall back to original text
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ error: { message: 'Quota exceeded' } }), { status: 429 }))
+    )
+
+    const failRes = await paraphraseMonevDraft(original, 'AIzaSyTestKey123')
+    expect(failRes.ok).toBe(false)
+    expect(failRes.paraphrased).toBe(false)
+    expect(failRes.draft).toEqual(original)
+    expect(failRes.error).toContain('429')
+  })
+
+  it('uses rotated Bank Template + AI paraphrase in cron and persists last_template_index', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-10T10:05:00Z')) // 17:05 WIB
+
+    const encToken = encryptToken('tok_tpl_ai', process.env.CLOUD_ENCRYPTION_KEY)
+    const encGemini = encryptToken('AIzaSyUserGeminiKey', process.env.CLOUD_ENCRYPTION_KEY)
+    const patchCalls = []
+    let submittedPayload = null
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init = {}) => {
+        const u = String(url)
+        if (u.includes('/rest/v1/cloud_autofill_subscriptions') && (!init.method || init.method === 'GET')) {
+          return new Response(
+            JSON.stringify([
+              {
+                portal_user_id: 'u-tpl',
+                participant_name: 'Peserta Template',
+                encrypted_token: encToken,
+                encrypted_gemini_key: encGemini,
+                ai_paraphrase_enabled: true,
+                log_templates: [
+                  {
+                    id: 'tpl-1',
+                    activity_log: 'Template satu aktivitas harian magang untuk pengujian rotasi.',
+                    lesson_learned: 'Template satu pembelajaran harian.',
+                    obstacles: 'Template satu tidak ada kendala.'
+                  },
+                  {
+                    id: 'tpl-2',
+                    activity_log: 'Template dua mengerjakan integrasi backend dan dokumentasi API.',
+                    lesson_learned: 'Template dua memahami struktur API dan validasi data.',
+                    obstacles: 'Template dua kendala minor terselesaikan.'
+                  }
+                ],
+                last_template_index: 0,
+                work_days: [1, 2, 3, 4, 5, 6, 7],
+                timezone: 'WIB',
+                auto_fill_time: '17:00'
+              }
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+        if (u.includes('/rest/v1/cloud_autofill_subscriptions') && init.method === 'PATCH') {
+          patchCalls.push(JSON.parse(String(init.body)))
+          return new Response(null, { status: 204 })
+        }
+        if (u.endsWith('/users/me/home')) {
+          return new Response(JSON.stringify({ data: { has_attendance: false, is_holiday: false } }), {
+            status: 200
+          })
+        }
+        if (u.includes('generativelanguage.googleapis.com')) {
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          activity_log:
+                            'Menyelesaikan integrasi layanan backend serta menyusun dokumentasi API secara lengkap dan terstruktur sesuai standar tim.',
+                          lesson_learned:
+                            'Memperoleh pemahaman mendalam tentang arsitektur REST API serta teknik validasi data yang andal untuk aplikasi produksi.',
+                          obstacles:
+                            'Terdapat kendala kecil terkait penyesuaian format data yang berhasil segera diatasi melalui koordinasi bersama mentor.'
+                        })
+                      }
+                    ]
+                  }
+                }
+              ]
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+        if (u.endsWith('/attendances/with-daily-log')) {
+          submittedPayload = JSON.parse(String(init.body))
+          return new Response(JSON.stringify({ ok: true }), { status: 201 })
+        }
+        return new Response('{}', { status: 404 })
+      })
+    )
+
+    const res = createMockRes()
+    await cronHandler({ headers: { authorization: 'Bearer cron_secret_test' } }, res)
+
+    expect(res.statusCode).toBe(200)
+    expect(res.body.results[0].status).toBe('submitted')
+    expect(res.body.results[0].draftSource).toBe('template')
+    expect(res.body.results[0].paraphrased).toBe(true)
+    expect(submittedPayload.activity_log).toContain('Menyelesaikan integrasi layanan backend')
+    expect(patchCalls[0].last_template_index).toBe(1)
   })
 })

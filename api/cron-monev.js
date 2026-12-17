@@ -5,6 +5,7 @@
  */
 
 import { timingSafeEqual } from 'node:crypto'
+import { paraphraseMonevDraft, selectRotatedTemplate } from './_lib/logQuality.js'
 import {
   decryptToken,
   encryptToken,
@@ -258,18 +259,56 @@ async function processAccount(acc, todayKey, weekday, globalBotToken) {
       }
     }
 
-    const userRes = await fetch(`${KEMNAKER_API_BASE}/users/me`, { headers })
-    const userJson = userRes.ok ? await userRes.json().catch(() => ({})) : {}
-    const userId = userJson.data?.id || userJson.id
+    let sourceDraft = null
+    let nextTemplateIndex
+    let draftSource = 'default'
+    let copiedFromDate = 'default'
 
-    const draft = userId ? await fetchLatestDailyLog(userId, todayKey, headers) : null
+    const rotated = selectRotatedTemplate(acc.logTemplates, acc.lastTemplateIndex)
+    if (rotated) {
+      sourceDraft = rotated.template
+      nextTemplateIndex = rotated.nextIndex
+      draftSource = 'template'
+      copiedFromDate = `template#${rotated.nextIndex + 1}`
+    } else {
+      const userRes = await fetch(`${KEMNAKER_API_BASE}/users/me`, { headers })
+      const userJson = userRes.ok ? await userRes.json().catch(() => ({})) : {}
+      const userId = userJson.data?.id || userJson.id
+      const draft = userId ? await fetchLatestDailyLog(userId, todayKey, headers) : null
+      if (draft) {
+        sourceDraft = draft
+        draftSource = 'previous_log'
+        copiedFromDate = draft.date?.slice(0, 10) || 'previous_log'
+      }
+    }
+
+    let finalDraft = {
+      activity_log: padText(sourceDraft?.activity_log, 'activity'),
+      lesson_learned: padText(sourceDraft?.lesson_learned, 'lesson'),
+      obstacles: padText(sourceDraft?.obstacles, 'obstacles')
+    }
+
+    let paraphrased = false
+    if (acc.aiParaphraseEnabled && acc.geminiApiKey) {
+      const aiRes = await paraphraseMonevDraft(finalDraft, acc.geminiApiKey)
+      if (aiRes.ok && aiRes.paraphrased) {
+        finalDraft = {
+          activity_log: padText(aiRes.draft.activity_log, 'activity'),
+          lesson_learned: padText(aiRes.draft.lesson_learned, 'lesson'),
+          obstacles: padText(aiRes.draft.obstacles, 'obstacles')
+        }
+        paraphrased = true
+      } else if (aiRes.error) {
+        console.warn(`[Auto-Monev AI Fallback] ${name}:`, aiRes.error)
+      }
+    }
 
     const payload = {
       date: todayKey,
       status: 'PRESENT',
-      activity_log: padText(draft?.activity_log, 'activity'),
-      lesson_learned: padText(draft?.lesson_learned, 'lesson'),
-      obstacles: padText(draft?.obstacles, 'obstacles')
+      activity_log: finalDraft.activity_log,
+      lesson_learned: finalDraft.lesson_learned,
+      obstacles: finalDraft.obstacles
     }
 
     const postRes = await fetch(`${KEMNAKER_API_BASE}/attendances/with-daily-log`, {
@@ -279,16 +318,24 @@ async function processAccount(acc, todayKey, weekday, globalBotToken) {
     })
 
     if (postRes.ok) {
+      const modeTag = paraphrased
+        ? `${draftSource === 'template' ? 'Bank Template' : 'Log Kemarin'} + AI Parafrase`
+        : draftSource === 'template'
+          ? 'Bank Template'
+          : 'Log Kemarin'
       await sendTelegramAlert(
         globalBotToken,
         chatId,
-        `✅ <b>Auto-Monev ${timeLabel} Berhasil (${safeName})</b>\nAbsensi tanggal ${todayKey} telah berhasil diisi otomatis ke portal MagangHub Kemnaker.`
+        `✅ <b>Auto-Monev ${timeLabel} Berhasil (${safeName})</b>\nAbsensi tanggal ${todayKey} telah berhasil diisi otomatis ke portal MagangHub Kemnaker (${escapeHtml(modeTag)}).`
       )
       return {
         name,
         status: 'submitted',
         date: todayKey,
-        copiedFromDate: draft?.date?.slice(0, 10) || 'default',
+        copiedFromDate,
+        draftSource,
+        paraphrased,
+        nextTemplateIndex,
         refreshedToken,
         refreshedCookie
       }
@@ -396,6 +443,17 @@ export default async function handler(req, res) {
           const plainRefreshCookie = row.encrypted_refresh_cookie
             ? decryptToken(row.encrypted_refresh_cookie, supabaseCfg.encryptionSecret).trim()
             : ''
+          let plainGeminiKey = ''
+          if (row.encrypted_gemini_key) {
+            try {
+              plainGeminiKey = decryptToken(
+                row.encrypted_gemini_key,
+                supabaseCfg.encryptionSecret
+              ).trim()
+            } catch {
+              plainGeminiKey = ''
+            }
+          }
           if (!plainToken || seenTokens.has(plainToken)) continue
           seenTokens.add(plainToken)
           accounts.push({
@@ -404,6 +462,13 @@ export default async function handler(req, res) {
             name: row.participant_name || 'Peserta PWA',
             token: plainToken,
             refreshCookie: plainRefreshCookie || undefined,
+            geminiApiKey: plainGeminiKey || undefined,
+            aiParaphraseEnabled: Boolean(row.ai_paraphrase_enabled),
+            logTemplates: Array.isArray(row.log_templates) ? row.log_templates : [],
+            lastTemplateIndex:
+              Number.isInteger(Number(row.last_template_index))
+                ? Number(row.last_template_index)
+                : -1,
             telegramChatId: row.telegram_chat_id || undefined,
             workDays: Array.isArray(row.work_days) ? row.work_days : undefined,
             timezone: userTz,
@@ -478,6 +543,9 @@ export default async function handler(req, res) {
               result.refreshedCookie,
               supabaseCfg.encryptionSecret
             )
+          }
+          if (result.status === 'submitted' && typeof result.nextTemplateIndex === 'number') {
+            patch.last_template_index = result.nextTemplateIndex
           }
           await updateCloudSubscriptionRunStatus(acc.portalUserId, patch)
         }

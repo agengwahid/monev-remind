@@ -13,6 +13,10 @@ create table if not exists public.cloud_autofill_subscriptions (
   timezone text not null default 'WIB',
   auto_fill_time text not null default '23:00',
   holiday_override_date text,
+  log_templates jsonb not null default '[]'::jsonb,
+  last_template_index integer not null default -1,
+  ai_paraphrase_enabled boolean not null default false,
+  encrypted_gemini_key text,
   enabled boolean not null default true,
   last_status text,
   last_run_date text,
@@ -26,6 +30,14 @@ alter table public.cloud_autofill_subscriptions
   add column if not exists encrypted_refresh_cookie text;
 alter table public.cloud_autofill_subscriptions
   add column if not exists auto_fill_time text not null default '23:00';
+alter table public.cloud_autofill_subscriptions
+  add column if not exists log_templates jsonb not null default '[]'::jsonb;
+alter table public.cloud_autofill_subscriptions
+  add column if not exists last_template_index integer not null default -1;
+alter table public.cloud_autofill_subscriptions
+  add column if not exists ai_paraphrase_enabled boolean not null default false;
+alter table public.cloud_autofill_subscriptions
+  add column if not exists encrypted_gemini_key text;
 
 -- Index parsial agar Cron 23:00 WIB hanya memindai peserta yang aktif
 create index if not exists idx_cloud_autofill_enabled

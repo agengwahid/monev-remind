@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, shallowRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import { CURRENT_APP_VERSION } from '@/constants/appVersion'
 import {
   isNativePlatform,
@@ -8,21 +8,39 @@ import {
 import {
   checkDeviceAlarmPermissions,
   openDeviceAlarmPermissionSettings,
-  type DeviceAlarmPermissions
+  type DeviceAlarmPermissions,
+  type LatestDailyLogDraft
 } from '@/services/monevPortalService'
 import type {
   AlarmRule,
   CloudAutofillState,
+  DailyLogTemplate,
   InternProfile,
   ScheduleConfig,
   TimezoneLabel
 } from '@/types/app'
+
+interface ParaphraseDraftPayload {
+  activity_log: string
+  lesson_learned: string
+  obstacles: string
+}
 
 interface Props {
   schedule: ScheduleConfig
   alarms: ReadonlyArray<AlarmRule>
   profile: InternProfile
   cloudState?: CloudAutofillState
+  latestLogDraft?: LatestDailyLogDraft | null
+  testParaphraseFn?: (options?: {
+    geminiApiKey?: string
+    draft?: ParaphraseDraftPayload
+  }) => Promise<{
+    ok: boolean
+    paraphrased: boolean
+    draft?: ParaphraseDraftPayload
+    message: string
+  }>
   isHolidayToday: boolean
   nationalHolidayName: string | null
 }
@@ -40,6 +58,9 @@ interface Emits {
       enabled: boolean
       consentAccepted?: boolean
       refreshCookie?: string | null
+      geminiApiKey?: string | null
+      aiParaphraseEnabled?: boolean
+      logTemplates?: readonly DailyLogTemplate[]
     }
   ]
   checkUpdate: []
@@ -68,6 +89,22 @@ const telegramSavedMsg = shallowRef('')
 const cloudConsentAccepted = shallowRef(false)
 const refreshCookieInput = shallowRef('')
 const showRefreshCookieHelp = shallowRef(false)
+
+// Bank Template & AI Paraphrase state
+const MAX_TEMPLATES = 10
+const savedTemplates = computed<readonly DailyLogTemplate[]>(
+  () => props.schedule.logTemplates ?? []
+)
+const isTemplateEditorOpen = shallowRef(false)
+const editingTemplateId = shallowRef<string | null>(null)
+const tplActivity = shallowRef('')
+const tplLesson = shallowRef('')
+const tplObstacles = shallowRef('')
+const geminiKeyInput = shallowRef('')
+const showGeminiKeyHelp = shallowRef(false)
+const isTestingParaphrase = shallowRef(false)
+const paraphraseTestError = shallowRef('')
+const paraphrasePreview = shallowRef<ParaphraseDraftPayload | null>(null)
 const isNative = isNativePlatform()
 const devicePerms = shallowRef<DeviceAlarmPermissions>({
   canScheduleExactAlarms: true,
@@ -197,6 +234,128 @@ function handleClearRefreshCookie() {
     consentAccepted: true,
     refreshCookie: null
   })
+}
+
+function openNewTemplateEditor() {
+  if (savedTemplates.value.length >= MAX_TEMPLATES) return
+  editingTemplateId.value = null
+  tplActivity.value = ''
+  tplLesson.value = ''
+  tplObstacles.value = ''
+  isTemplateEditorOpen.value = true
+}
+
+function openEditTemplateEditor(tpl: DailyLogTemplate) {
+  editingTemplateId.value = tpl.id
+  tplActivity.value = tpl.activity_log
+  tplLesson.value = tpl.lesson_learned
+  tplObstacles.value = tpl.obstacles
+  isTemplateEditorOpen.value = true
+}
+
+function fillTemplateFromLatestLog() {
+  if (!props.latestLogDraft) return
+  tplActivity.value = props.latestLogDraft.activity_log || ''
+  tplLesson.value = props.latestLogDraft.lesson_learned || ''
+  tplObstacles.value = props.latestLogDraft.obstacles || ''
+}
+
+function saveTemplateItem() {
+  const activity = tplActivity.value.replace(/\s+/g, ' ').trim()
+  if (!activity) return
+  const lesson = tplLesson.value.replace(/\s+/g, ' ').trim()
+  const obstacles = tplObstacles.value.replace(/\s+/g, ' ').trim()
+
+  const list = [...savedTemplates.value]
+  if (editingTemplateId.value) {
+    const idx = list.findIndex((t) => t.id === editingTemplateId.value)
+    if (idx >= 0) {
+      list[idx] = {
+        id: editingTemplateId.value,
+        activity_log: activity,
+        lesson_learned: lesson,
+        obstacles
+      }
+    }
+  } else if (list.length < MAX_TEMPLATES) {
+    list.push({
+      id: `tpl-${Date.now().toString(36)}`,
+      activity_log: activity,
+      lesson_learned: lesson,
+      obstacles
+    })
+  }
+
+  emit('updateSchedule', { logTemplates: list })
+  isTemplateEditorOpen.value = false
+  editingTemplateId.value = null
+}
+
+function deleteTemplateItem(id: string) {
+  const next = savedTemplates.value.filter((t) => t.id !== id)
+  emit('updateSchedule', { logTemplates: next })
+}
+
+function toggleAiParaphrase() {
+  const next = !props.schedule.aiParaphraseEnabled
+  emit('updateSchedule', { aiParaphraseEnabled: next })
+}
+
+function handleSaveGeminiKey() {
+  const key = geminiKeyInput.value.trim()
+  if (!key) return
+  emit('toggleCloudAutofill', {
+    enabled: true,
+    consentAccepted: true,
+    geminiApiKey: key,
+    aiParaphraseEnabled: true
+  })
+  geminiKeyInput.value = ''
+}
+
+function handleClearGeminiKey() {
+  emit('toggleCloudAutofill', {
+    enabled: true,
+    consentAccepted: true,
+    geminiApiKey: null,
+    aiParaphraseEnabled: false
+  })
+  paraphrasePreview.value = null
+}
+
+async function handleTestParaphrase() {
+  if (!props.testParaphraseFn || isTestingParaphrase.value) return
+  isTestingParaphrase.value = true
+  paraphraseTestError.value = ''
+  paraphrasePreview.value = null
+  try {
+    const firstTpl = savedTemplates.value[0]
+    const sampleDraft: ParaphraseDraftPayload | undefined = firstTpl
+      ? {
+          activity_log: firstTpl.activity_log,
+          lesson_learned: firstTpl.lesson_learned,
+          obstacles: firstTpl.obstacles
+        }
+      : props.latestLogDraft
+        ? {
+            activity_log: props.latestLogDraft.activity_log,
+            lesson_learned: props.latestLogDraft.lesson_learned,
+            obstacles: props.latestLogDraft.obstacles
+          }
+        : undefined
+
+    const res = await props.testParaphraseFn({
+      geminiApiKey: geminiKeyInput.value.trim() || undefined,
+      draft: sampleDraft
+    })
+    if (!res.ok) {
+      paraphraseTestError.value = res.message
+    } else if (res.draft) {
+      paraphrasePreview.value = res.draft
+    }
+  } finally {
+    isTestingParaphrase.value = false
+  }
 }
 </script>
 
@@ -526,6 +685,277 @@ function handleClearRefreshCookie() {
       <p class="font-body-sm text-[11px] text-outline leading-relaxed">
         Jam eksekusi Cloud mengikuti pilihan <strong>Jam Eksekusi Auto-Isi</strong> di atas ({{ schedule.autoFillTime || '23:00' }} {{ schedule.timezone }}). Dengan Refresh Cookie, server otomatis memperpanjang sesi &gt; 6 jam saat jadwal berjalan.
       </p>
+    </div>
+
+    <!-- Bank Template Rotasi & AI Parafrase Ringan -->
+    <div class="bg-surface-container-lowest rounded-xl p-space-md shadow-sm space-y-3">
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <h3 class="font-title-md text-title-md text-on-surface">
+              Bank Template &amp; AI Parafrase
+            </h3>
+            <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-surface-container text-on-surface-variant">
+              {{ savedTemplates.length }}/{{ MAX_TEMPLATES }} Template
+            </span>
+          </div>
+          <p class="font-body-sm text-body-sm text-on-surface-variant mt-0.5">
+            Rotasi bergilir dari Bank Template (fallback log kemarin jika kosong), lalu diparafrase tipis oleh Gemini AI jika diaktifkan.
+          </p>
+        </div>
+        <button
+          v-if="savedTemplates.length < MAX_TEMPLATES && !isTemplateEditorOpen"
+          type="button"
+          class="px-3 py-1.5 rounded-full bg-primary text-on-primary font-label-sm text-label-sm flex-shrink-0"
+          @click="openNewTemplateEditor"
+        >
+          + Tambah
+        </button>
+      </div>
+
+      <!-- Template List -->
+      <div v-if="savedTemplates.length > 0" class="space-y-2">
+        <div
+          v-for="(tpl, idx) in savedTemplates"
+          :key="tpl.id"
+          class="bg-surface-container-low rounded-lg p-2.5 space-y-1"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-label-sm text-label-sm text-secondary font-semibold">
+              Template #{{ idx + 1 }}
+            </span>
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                class="text-primary font-label-sm text-[11px] hover:underline"
+                @click="openEditTemplateEditor(tpl)"
+              >
+                Edit
+              </button>
+              <button
+                type="button"
+                class="text-error font-label-sm text-[11px] hover:underline"
+                @click="deleteTemplateItem(tpl.id)"
+              >
+                Hapus
+              </button>
+            </div>
+          </div>
+          <p class="font-body-sm text-[12px] text-on-surface line-clamp-2">
+            {{ tpl.activity_log }}
+          </p>
+          <p v-if="tpl.lesson_learned" class="font-body-sm text-[11px] text-on-surface-variant line-clamp-1">
+            Pembelajaran: {{ tpl.lesson_learned }}
+          </p>
+        </div>
+      </div>
+      <p
+        v-else-if="!isTemplateEditorOpen"
+        class="bg-surface-container-low rounded-lg p-2.5 font-body-sm text-[12px] text-on-surface-variant"
+      >
+        Belum ada template. Saat kosong, Auto-Isi otomatis menyalin log hari kerja terakhir dari Kemnaker.
+      </p>
+
+      <!-- Add/Edit Template Editor -->
+      <div
+        v-if="isTemplateEditorOpen"
+        class="bg-surface-container-low rounded-xl p-3 space-y-2.5 border border-outline-variant/40"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-label-md text-label-md text-on-surface font-semibold">
+            {{ editingTemplateId ? 'Edit Template' : 'Tambah Template Baru' }}
+          </span>
+          <button
+            v-if="latestLogDraft"
+            type="button"
+            class="text-secondary font-label-sm text-[11px] hover:underline"
+            @click="fillTemplateFromLatestLog"
+          >
+            Salin dari Log Terakhir
+          </button>
+        </div>
+
+        <label class="block space-y-1">
+          <span class="font-label-sm text-[11px] text-on-surface-variant">
+            Aktivitas Harian (wajib, disarankan ≥ 100 karakter • {{ tplActivity.trim().length }} kar)
+          </span>
+          <textarea
+            v-model="tplActivity"
+            rows="3"
+            placeholder="Contoh: Melakukan pengembangan fitur dashboard, sinkronisasi API, dan pengujian fungsional bersama tim..."
+            class="w-full bg-surface-container-lowest rounded-lg px-2.5 py-2 font-body-sm text-[12px] text-on-surface focus:outline-none focus:ring-2 focus:ring-secondary/40"
+          />
+        </label>
+
+        <label class="block space-y-1">
+          <span class="font-label-sm text-[11px] text-on-surface-variant">
+            Ilmu / Pembelajaran (opsional • {{ tplLesson.trim().length }} kar)
+          </span>
+          <textarea
+            v-model="tplLesson"
+            rows="2"
+            placeholder="Kosongkan untuk memakai teks standar otomatis..."
+            class="w-full bg-surface-container-lowest rounded-lg px-2.5 py-2 font-body-sm text-[12px] text-on-surface focus:outline-none focus:ring-2 focus:ring-secondary/40"
+          />
+        </label>
+
+        <label class="block space-y-1">
+          <span class="font-label-sm text-[11px] text-on-surface-variant">
+            Kendala (opsional • {{ tplObstacles.trim().length }} kar)
+          </span>
+          <textarea
+            v-model="tplObstacles"
+            rows="2"
+            placeholder="Kosongkan untuk memakai teks standar otomatis..."
+            class="w-full bg-surface-container-lowest rounded-lg px-2.5 py-2 font-body-sm text-[12px] text-on-surface focus:outline-none focus:ring-2 focus:ring-secondary/40"
+          />
+        </label>
+
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            class="px-3 py-1.5 rounded-lg bg-surface-container text-on-surface font-label-sm text-label-sm"
+            @click="isTemplateEditorOpen = false"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            class="px-3 py-1.5 rounded-lg bg-secondary text-on-secondary font-label-sm text-label-sm disabled:opacity-50"
+            :disabled="!tplActivity.trim()"
+            @click="saveTemplateItem"
+          >
+            Simpan Template
+          </button>
+        </div>
+      </div>
+
+      <!-- AI Paraphrase Section (Gemini per-user encrypted key) -->
+      <div
+        v-if="!isNative && cloudState?.configured"
+        class="bg-surface-container-low rounded-lg p-3 space-y-2.5 border-t border-outline-variant/20"
+      >
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="font-label-md text-label-md text-on-surface font-semibold">
+                AI Parafrase Ringan (Gemini)
+              </span>
+              <span
+                v-if="cloudState.hasGeminiKey"
+                class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-secondary/15 text-secondary"
+              >
+                Gemini Key Tersimpan
+              </span>
+            </div>
+            <p class="font-body-sm text-[11px] text-on-surface-variant mt-0.5">
+              Parafrase tipis agar kalimat harian tetap natural dan tidak identik. Jika Gemini gagal/timeout, sistem otomatis memakai teks asli.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            :aria-checked="Boolean(schedule.aiParaphraseEnabled)"
+            class="relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full transition-colors"
+            :class="schedule.aiParaphraseEnabled ? 'bg-secondary' : 'bg-outline-variant'"
+            @click="toggleAiParaphrase"
+          >
+            <span
+              class="pointer-events-none inline-block h-5 w-5 transform rounded-full bg-surface shadow transition mt-0.5 ml-0.5"
+              :class="schedule.aiParaphraseEnabled ? 'translate-x-5' : 'translate-x-0'"
+            />
+          </button>
+        </div>
+
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-label-sm text-[11px] text-on-surface-variant">
+            Gemini API Key (Terenkripsi AES-256 di Server)
+          </span>
+          <button
+            type="button"
+            class="text-secondary font-label-sm text-[11px] hover:underline"
+            @click="showGeminiKeyHelp = !showGeminiKeyHelp"
+          >
+            {{ showGeminiKeyHelp ? 'Tutup Cara' : 'Cara Ambil Key Gratis' }}
+          </button>
+        </div>
+
+        <p
+          v-if="showGeminiKeyHelp"
+          class="font-body-sm text-[11px] text-on-surface-variant leading-relaxed bg-surface-container-lowest rounded-md p-2"
+        >
+          Buka <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="text-secondary underline">aistudio.google.com/apikey</a> → klik <strong>Create API Key</strong> (gratis) → salin dan tempel di bawah. Key hanya disimpan terenkripsi di server untuk akun Anda sendiri.
+        </p>
+
+        <div class="flex gap-2">
+          <input
+            v-model="geminiKeyInput"
+            type="password"
+            placeholder="Tempel Gemini API Key (AIza...)..."
+            class="flex-1 min-w-0 bg-surface-container-lowest rounded-lg px-2.5 py-2 font-body-sm text-[12px] text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-secondary/40"
+          />
+          <button
+            type="button"
+            class="px-3 py-2 rounded-lg bg-primary text-on-primary font-label-sm text-[11px] flex-shrink-0 disabled:opacity-50"
+            :disabled="cloudState.loading || !geminiKeyInput.trim() || !cloudState.enabled"
+            @click="handleSaveGeminiKey"
+          >
+            Simpan
+          </button>
+        </div>
+
+        <div class="flex items-center justify-between gap-2 flex-wrap pt-0.5">
+          <button
+            type="button"
+            class="px-3 py-1.5 rounded-lg bg-secondary/15 text-secondary font-label-sm text-[11px] disabled:opacity-50"
+            :disabled="isTestingParaphrase || (!geminiKeyInput.trim() && !cloudState.hasGeminiKey)"
+            @click="handleTestParaphrase"
+          >
+            {{ isTestingParaphrase ? 'Menguji Gemini...' : 'Tes Parafrase' }}
+          </button>
+          <button
+            v-if="cloudState.hasGeminiKey"
+            type="button"
+            class="text-error font-label-sm text-[11px] hover:underline"
+            :disabled="cloudState.loading"
+            @click="handleClearGeminiKey"
+          >
+            Hapus Gemini Key
+          </button>
+        </div>
+
+        <p
+          v-if="!cloudState.enabled"
+          class="font-body-sm text-[11px] text-outline"
+        >
+          Aktifkan <strong>Auto-Isi Cloud</strong> terlebih dahulu di atas agar Gemini API Key dapat disimpan terenkripsi di server.
+        </p>
+
+        <p
+          v-if="paraphraseTestError"
+          class="font-body-sm text-[11px] text-error bg-error-container/20 rounded-md p-2"
+        >
+          {{ paraphraseTestError }}
+        </p>
+
+        <div
+          v-if="paraphrasePreview"
+          class="bg-surface-container-lowest rounded-md p-2.5 space-y-1.5 border border-secondary/30"
+        >
+          <span class="block font-label-sm text-[11px] text-secondary font-semibold">
+            Pratinjau Hasil Parafrase Gemini:
+          </span>
+          <p class="font-body-sm text-[11px] text-on-surface">
+            <strong>Aktivitas:</strong> {{ paraphrasePreview.activity_log }}
+          </p>
+          <p class="font-body-sm text-[11px] text-on-surface-variant">
+            <strong>Pembelajaran:</strong> {{ paraphrasePreview.lesson_learned }}
+          </p>
+          <p class="font-body-sm text-[11px] text-on-surface-variant">
+            <strong>Kendala:</strong> {{ paraphrasePreview.obstacles }}
+          </p>
+        </div>
+      </div>
     </div>
 
     <!-- Jam Pengingat Utama & Zona Waktu (FR-01) -->

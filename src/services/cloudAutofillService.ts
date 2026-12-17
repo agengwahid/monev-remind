@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core'
 import { isBrowserExtension } from '@/services/monevPortalService'
-import type { CloudAutofillState, TimezoneLabel } from '@/types/app'
+import type { CloudAutofillState, DailyLogTemplate, TimezoneLabel } from '@/types/app'
 
 export const DEFAULT_CLOUD_AUTOFILL_STATE: CloudAutofillState = {
   supported: false,
@@ -8,6 +8,9 @@ export const DEFAULT_CLOUD_AUTOFILL_STATE: CloudAutofillState = {
   loading: false,
   enabled: false,
   hasRefreshCookie: false,
+  hasGeminiKey: false,
+  aiParaphraseEnabled: false,
+  logTemplates: [],
   autoFillTime: '23:00',
   lastStatus: '',
   lastRunDate: '',
@@ -34,12 +37,22 @@ interface CloudApiPayload {
   configured?: boolean
   enabled?: boolean
   hasRefreshCookie?: boolean
+  hasGeminiKey?: boolean
+  aiParaphraseEnabled?: boolean
+  logTemplates?: DailyLogTemplate[]
   autoFillTime?: string
   lastStatus?: string
   lastRunDate?: string
   lastError?: string
   message?: string
   error?: string
+  ok?: boolean
+  paraphrased?: boolean
+  draft?: {
+    activity_log: string
+    lesson_learned: string
+    obstacles: string
+  }
 }
 
 export async function fetchCloudAutofillStatus(
@@ -77,6 +90,9 @@ export async function fetchCloudAutofillStatus(
       loading: false,
       enabled: Boolean(data.enabled),
       hasRefreshCookie: Boolean(data.hasRefreshCookie),
+      hasGeminiKey: Boolean(data.hasGeminiKey),
+      aiParaphraseEnabled: Boolean(data.aiParaphraseEnabled),
+      logTemplates: Array.isArray(data.logTemplates) ? data.logTemplates : [],
       autoFillTime: data.autoFillTime || '23:00',
       lastStatus: data.lastStatus || '',
       lastRunDate: data.lastRunDate || '',
@@ -93,6 +109,9 @@ export async function mutateCloudAutofill(
   payload: {
     accessToken?: string
     refreshCookie?: string | null
+    geminiApiKey?: string | null
+    aiParaphraseEnabled?: boolean
+    logTemplates?: readonly DailyLogTemplate[]
     consentAccepted?: boolean
     telegramChatId?: string
     workDays?: ReadonlyArray<number>
@@ -105,6 +124,9 @@ export async function mutateCloudAutofill(
   configured: boolean
   enabled: boolean
   hasRefreshCookie?: boolean
+  hasGeminiKey?: boolean
+  aiParaphraseEnabled?: boolean
+  logTemplates?: DailyLogTemplate[]
   autoFillTime?: string
   lastStatus?: string
   lastRunDate?: string
@@ -142,6 +164,15 @@ export async function mutateCloudAutofill(
         ...(payload.refreshCookie !== undefined
           ? { refreshCookie: payload.refreshCookie }
           : {}),
+        ...(payload.geminiApiKey !== undefined
+          ? { geminiApiKey: payload.geminiApiKey }
+          : {}),
+        ...(payload.aiParaphraseEnabled !== undefined
+          ? { aiParaphraseEnabled: payload.aiParaphraseEnabled }
+          : {}),
+        ...(payload.logTemplates !== undefined
+          ? { logTemplates: [...payload.logTemplates] }
+          : {}),
         ...(payload.consentAccepted !== undefined
           ? { consentAccepted: payload.consentAccepted }
           : {}),
@@ -178,6 +209,9 @@ export async function mutateCloudAutofill(
       configured: Boolean(data.configured),
       enabled: Boolean(data.enabled),
       hasRefreshCookie: Boolean(data.hasRefreshCookie),
+      hasGeminiKey: Boolean(data.hasGeminiKey),
+      aiParaphraseEnabled: Boolean(data.aiParaphraseEnabled),
+      logTemplates: Array.isArray(data.logTemplates) ? data.logTemplates : undefined,
       autoFillTime: data.autoFillTime || payload.autoFillTime || '23:00',
       lastStatus: data.lastStatus || '',
       lastRunDate: data.lastRunDate || '',
@@ -189,6 +223,90 @@ export async function mutateCloudAutofill(
       configured: true,
       enabled: false,
       message: 'Gagal terhubung ke server Cloud Auto-Fill.'
+    }
+  }
+}
+
+export async function testCloudParaphrase(payload: {
+  accessToken?: string
+  geminiApiKey?: string
+  draft?: {
+    activity_log: string
+    lesson_learned: string
+    obstacles: string
+  }
+}): Promise<{
+  ok: boolean
+  paraphrased: boolean
+  draft?: {
+    activity_log: string
+    lesson_learned: string
+    obstacles: string
+  }
+  message: string
+}> {
+  if (!isCloudAutofillWebSupported()) {
+    return {
+      ok: false,
+      paraphrased: false,
+      message: 'Tes AI Parafrase hanya tersedia di versi Web/PWA.'
+    }
+  }
+
+  const clean = payload.accessToken?.replace(/^Bearer\s+/i, '').trim()
+  if (!clean) {
+    return {
+      ok: false,
+      paraphrased: false,
+      message: 'Token sesi MagangHub belum tersedia. Silakan login ulang.'
+    }
+  }
+
+  try {
+    const res = await fetch(getCloudApiEndpoint(), {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        action: 'test-paraphrase',
+        accessToken: clean,
+        ...(payload.geminiApiKey?.trim() ? { geminiApiKey: payload.geminiApiKey.trim() } : {}),
+        ...(payload.draft ? { draft: payload.draft } : {})
+      })
+    })
+
+    const contentType = res.headers.get('content-type') || ''
+    if (!contentType.includes('application/json')) {
+      return {
+        ok: false,
+        paraphrased: false,
+        message: 'Server saat ini belum mendukung fitur Tes AI Parafrase.'
+      }
+    }
+
+    const data = (await res.json()) as CloudApiPayload
+    if (!res.ok || !data.ok) {
+      return {
+        ok: false,
+        paraphrased: false,
+        draft: data.draft,
+        message: data.error || `Tes parafrase gagal (${res.status}).`
+      }
+    }
+
+    return {
+      ok: true,
+      paraphrased: Boolean(data.paraphrased),
+      draft: data.draft,
+      message: data.message || 'Parafrase berhasil!'
+    }
+  } catch {
+    return {
+      ok: false,
+      paraphrased: false,
+      message: 'Gagal terhubung ke server untuk tes AI Parafrase.'
     }
   }
 }
