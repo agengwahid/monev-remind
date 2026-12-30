@@ -16,6 +16,9 @@ const ALLOWED_PATH_PATTERNS = [
   /^holidays$/
 ]
 
+const PUBLIC_KEMNAKER_PATHS = new Set(['holidays'])
+const PROXY_TIMEOUT_MS = 15_000
+
 function isAllowedKemnakerPath(cleanPath) {
   return ALLOWED_PATH_PATTERNS.some((pattern) => pattern.test(cleanPath))
 }
@@ -40,6 +43,11 @@ export default async function handler(req, res) {
 
     if (!isAllowedKemnakerPath(cleanPath)) {
       return res.status(403).json({ error: 'Endpoint tidak diizinkan melalui proxy ini.' })
+    }
+
+    const authHeader = String(req.headers.authorization || '').trim()
+    if (!PUBLIC_KEMNAKER_PATHS.has(cleanPath) && !authHeader) {
+      return res.status(401).json({ error: 'Unauthorized: Authorization header wajib disertakan.' })
     }
 
     const targetUrl = new URL(`${KEMNAKER_API_BASE}/${cleanPath}`)
@@ -73,7 +81,8 @@ export default async function handler(req, res) {
 
     const fetchOptions = {
       method: req.method,
-      headers
+      headers,
+      signal: AbortSignal.timeout(PROXY_TIMEOUT_MS)
     }
 
     if (req.method === 'POST' && req.body !== undefined && req.body !== null) {
@@ -101,9 +110,12 @@ export default async function handler(req, res) {
     const text = await kemnakerRes.text()
     return res.send(text)
   } catch (err) {
-    return res.status(502).json({
-      error: 'Proxy Error',
-      message: err instanceof Error ? err.message : String(err)
+    console.error('[monev-proxy error]:', err)
+    const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError'
+    return res.status(isTimeout ? 504 : 502).json({
+      error: isTimeout
+        ? 'Gateway Timeout: Server Kemnaker tidak merespons tepat waktu.'
+        : 'Proxy Error: Gagal menghubungi server Kemnaker.'
     })
   }
 }
