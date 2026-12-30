@@ -771,4 +771,63 @@ describe('Supabase Cloud Auto-Fill security and API flows', () => {
     expect(submittedPayload.activity_log).toContain('Menyelesaikan integrasi layanan backend')
     expect(patchCalls[0].last_template_index).toBe(1)
   })
+
+  it('does not leak raw Supabase error details in HTTP 502 responses', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url) => {
+        if (String(url).endsWith('/users/me')) {
+          return new Response(
+            JSON.stringify({ data: { id: 'usr-502', name: 'Tester' } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+        return new Response('relation "cloud_autofill_subscriptions" violates constraint', {
+          status: 500
+        })
+      })
+    )
+
+    const res = createMockRes()
+    await cloudHandler(
+      { method: 'GET', headers: { authorization: 'Bearer valid_tok' } },
+      res
+    )
+    expect(res.statusCode).toBe(502)
+    expect(res.body.error).not.toContain('cloud_autofill_subscriptions')
+    expect(res.body.error).not.toContain('violates constraint')
+    errSpy.mockRestore()
+  })
+
+  it('requires Authorization header on monev-proxy for non-public endpoints', async () => {
+    const noAuthRes = createMockRes()
+    await proxyHandler(
+      { method: 'GET', headers: {}, query: { path: 'users/me' } },
+      noAuthRes
+    )
+    expect(noAuthRes.statusCode).toBe(401)
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      }))
+    )
+    const holidaysRes = createMockRes()
+    await proxyHandler(
+      { method: 'GET', headers: {}, query: { path: 'holidays' } },
+      holidaysRes
+    )
+    expect(holidaysRes.statusCode).toBe(200)
+  })
+
+  it('does not fall back to CRON_SECRET when CLOUD_ENCRYPTION_KEY is missing', () => {
+    delete process.env.CLOUD_ENCRYPTION_KEY
+    process.env.CRON_SECRET = 'cron_only_secret'
+    const cfg = getSupabaseConfig()
+    expect(cfg.encryptionSecret).toBe('')
+    expect(cfg.isConfigured).toBe(false)
+  })
 })

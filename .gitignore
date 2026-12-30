@@ -10,3 +10,7 @@
 .env
 promo/
 
+
+# Android release signing keystores
+*.keystore
+*.jks

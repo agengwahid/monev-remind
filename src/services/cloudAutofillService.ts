@@ -156,11 +156,11 @@ export async function mutateCloudAutofill(
       method: 'POST',
       headers: {
         Accept: 'application/json',
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${clean}`
       },
       body: JSON.stringify({
         action,
-        accessToken: clean,
         ...(payload.refreshCookie !== undefined
           ? { refreshCookie: payload.refreshCookie }
           : {}),
@@ -267,11 +267,11 @@ export async function testCloudParaphrase(payload: {
       method: 'POST',
       headers: {
         Accept: 'application/json',
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${clean}`
       },
       body: JSON.stringify({
         action: 'test-paraphrase',
-        accessToken: clean,
         ...(payload.geminiApiKey?.trim() ? { geminiApiKey: payload.geminiApiKey.trim() } : {}),
         ...(payload.draft ? { draft: payload.draft } : {})
       })

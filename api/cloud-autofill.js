@@ -71,9 +71,10 @@ export default async function handler(req, res) {
         updatedAt: sub?.updated_at || ''
       })
     } catch (err) {
+      console.error('[cloud-autofill GET error]:', err)
       return res.status(502).json({
         configured: true,
-        error: err instanceof Error ? err.message : 'Gagal memeriksa status Cloud Auto-Fill.'
+        error: 'Gagal memeriksa status Cloud Auto-Fill. Silakan coba lagi nanti.'
       })
     }
   }
@@ -252,9 +253,10 @@ export default async function handler(req, res) {
         : `Auto-Isi Cloud ${savedTime} ${savedTz} aktif! Server akan mengisi Monev otomatis jika masih kosong.`
     })
   } catch (err) {
+    console.error('[cloud-autofill POST error]:', err)
     return res.status(502).json({
       configured: true,
-      error: err instanceof Error ? err.message : 'Gagal memproses permintaan Cloud Auto-Fill.'
+      error: 'Gagal memproses permintaan Cloud Auto-Fill. Silakan coba lagi nanti.'
     })
   }
 }

@@ -21,11 +21,7 @@ export function getSupabaseConfig() {
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     ''
   ).trim()
-  const encryptionSecret = (
-    process.env.CLOUD_ENCRYPTION_KEY ||
-    process.env.CRON_SECRET ||
-    ''
-  ).trim()
+  const encryptionSecret = (process.env.CLOUD_ENCRYPTION_KEY || '').trim()
 
   return {
     url,

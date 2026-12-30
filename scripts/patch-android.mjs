@@ -2131,22 +2131,24 @@ if (existsSync(appGradlePath)) {
   appGradle = appGradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`)
   appGradle = appGradle.replace(/versionName\s+"[^"]*"/, `versionName "${rawVer}"`)
 
-  // 5c. Copy persistent release keystore & configure identical signing for in-place APK updates
+  // 5c. Configure release signing ONLY when keystore file and env secrets are explicitly provided
   const keystoreSrc = resolve(root, 'resources/android/signing/release.keystore')
   const keystoreDst = resolve(root, 'android/app/release.keystore')
-  if (existsSync(keystoreSrc)) {
+  const hasSigningSecrets = Boolean(
+    process.env.ANDROID_KEYSTORE_PASSWORD && process.env.ANDROID_KEY_PASSWORD
+  )
+  if (existsSync(keystoreSrc) && hasSigningSecrets) {
     copyFileSync(keystoreSrc, keystoreDst)
-    console.log('Copied persistent release keystore to android/app/release.keystore')
-  }
+    console.log('Copied release keystore to android/app/release.keystore')
 
-  if (!appGradle.includes('signingConfigs {')) {
-    const signingBlock = `
+    if (!appGradle.includes('signingConfigs {')) {
+      const signingBlock = `
     signingConfigs {
         release {
             storeFile file('release.keystore')
-            storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: 'monevmaganghub'
+            storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
             keyAlias System.getenv('ANDROID_KEY_ALIAS') ?: 'maganghub'
-            keyPassword System.getenv('ANDROID_KEY_PASSWORD') ?: 'monevmaganghub'
+            keyPassword System.getenv('ANDROID_KEY_PASSWORD')
         }
     }
     buildTypes {
@@ -2160,11 +2162,16 @@ if (existsSync(appGradlePath)) {
         }
     }
 `
-    appGradle = appGradle.replace(
-      /buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?\}\s*\}/,
-      signingBlock.trim()
+      appGradle = appGradle.replace(
+        /buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?\}\s*\}/,
+        signingBlock.trim()
+      )
+      console.log('Injected env-driven release signingConfigs to android/app/build.gradle')
+    }
+  } else {
+    console.log(
+      'Skipping custom release signingConfigs (provide resources/android/signing/release.keystore + ANDROID_KEYSTORE_PASSWORD + ANDROID_KEY_PASSWORD env vars to enable).'
     )
-    console.log('Injected persistent release signingConfigs to android/app/build.gradle')
   }
 
   writeFileSync(appGradlePath, appGradle, 'utf-8')
